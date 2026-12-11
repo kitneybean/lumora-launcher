@@ -92,7 +92,7 @@ public sealed class LauncherSettings
 
     public string Language { get; set; } = "ru";
 
-    /// <summary>"system", "light" or "dark".</summary>
+    /// <summary>"system", "light", "dark" or the optional winter client theme.</summary>
     public string Theme { get; set; } = "dark";
 
     /// <summary>Pixel-art space scene behind the pages.</summary>

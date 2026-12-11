@@ -74,6 +74,54 @@ public class UpdateServiceTests
         Assert.Null(await Setup("v9.0.0", prerelease: true).Service.CheckAsync(new Version(0, 1, 0), "win-x64"));
 
     [Fact]
+    public async Task Rejects_a_release_without_a_checksums_asset()
+    {
+        using var http = new HttpClient(new FakeGitHub([]));
+        var service = new UpdateService(http, () => "o/r");
+        var release = new UpdateService.GitHubRelease("v0.3.0", "https://github.com/o/r/releases/v0.3.0", null,
+            false, false,
+            [new UpdateService.GitHubAsset("Lumora-0.3.0-win-x64.zip", "https://dl/win.zip", 1)]);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.SelectAsync(release, new Version(0, 2, 0), "win-x64", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Rejects_a_checksums_asset_without_the_selected_platform_hash()
+    {
+        using var http = new HttpClient(new FakeGitHub(new Dictionary<string, Func<HttpResponseMessage>>
+        {
+            ["https://dl/checksums.txt"] = () => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(new string('a', 64) + "  Lumora-0.3.0-linux-x64.zip\n"),
+            },
+        }));
+        var service = new UpdateService(http, () => "o/r");
+        var release = new UpdateService.GitHubRelease("v0.3.0", "https://github.com/o/r/releases/v0.3.0", null,
+            false, false,
+            [
+                new UpdateService.GitHubAsset("Lumora-0.3.0-win-x64.zip", "https://dl/win.zip", 1),
+                new UpdateService.GitHubAsset("checksums.txt", "https://dl/checksums.txt", 1),
+            ]);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.SelectAsync(release, new Version(0, 2, 0), "win-x64", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Refuses_to_download_a_release_without_a_valid_hash()
+    {
+        using var http = new HttpClient(new FakeGitHub([]));
+        var service = new UpdateService(http, () => "o/r");
+        var release = new ReleaseInfo(new Version(0, 3, 0), "v0.3.0", null,
+            "https://github.com/o/r/releases/v0.3.0", "Lumora-0.3.0-win-x64.zip", "https://dl/win.zip", 1, null);
+        var dir = Path.Combine(Path.GetTempPath(), "lumora-update-no-hash-" + Guid.NewGuid().ToString("N"));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.DownloadAsync(release, dir, null));
+        Assert.False(Directory.Exists(dir));
+    }
+
+    [Fact]
     public async Task Downloads_and_unpacks_or_rejects_a_corrupted_archive()
     {
         var dir = Path.Combine(Path.GetTempPath(), "lumora-update-" + Guid.NewGuid().ToString("N"));

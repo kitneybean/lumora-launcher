@@ -170,76 +170,9 @@ public sealed class GameService(LumoraApiClient api, SettingsStore store, Func<L
     private async Task SyncFilesAsync(AccountSession session, BuildManifestDto manifest, InstanceSettings instance,
         StageReporter? reporter, Action<string>? log, CancellationToken ct)
     {
-        var root = InstanceDir(manifest.Id);
-        Directory.CreateDirectory(root);
-        var index = new FileHashIndex(root, Path.Combine(root, MetaFolder, "files.json"));
-
-        var strictContents = new List<string>();
-        foreach (var rule in manifest.SyncRules.Where(r => r.Policy == SyncPolicy.Strict))
-        {
-            var dir = Path.Combine(root, rule.Path);
-            if (Directory.Exists(dir))
-                strictContents.AddRange(Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
-                    .Select(f => Path.GetRelativePath(root, f).Replace('\\', '/')));
-            else if (File.Exists(dir))
-                strictContents.Add(rule.Path);
-        }
-
-        var plan = await Task.Run(() => FileSyncPlanner.Plan(manifest.Files, manifest.SyncRules, instance.OptionalFiles, index.Sha1Of, strictContents), ct);
-
-        foreach (var path in plan.Deletions)
-        {
-            File.Delete(Path.Combine(root, path));
-            index.Forget(path);
-            log?.Invoke($"[Lumora] Удалён {path}");
-        }
-
-        if (plan.Downloads.Count > 0)
-        {
-            var total = plan.Downloads.Sum(f => f.Size);
-            long done = 0;
-            reporter?.SetBytesTotal(total);
-            var cacheDir = Paths.FileCacheDirectory(Settings);
-            using var gate = new SemaphoreSlim(Math.Clamp(Settings.DownloadThreads, 1, 32));
-            var bytes = new SyncProgress<long>(n =>
-            {
-                var d = Interlocked.Add(ref done, n);
-                reporter?.ReportBytes(d, total);
-            });
-
-            await Task.WhenAll(plan.Downloads.Select(async file =>
-            {
-                await gate.WaitAsync(ct);
-                try
-                {
-                    var cached = Path.Combine(cacheDir, file.Sha1[..2], file.Sha1);
-                    if (!File.Exists(cached) || FileHashIndex.FileSha1(cached) != file.Sha1)
-                    {
-                        await api.DownloadAsync(file.Url, cached, session, bytes, ct);
-                        if (FileHashIndex.FileSha1(cached) != file.Sha1)
-                        {
-                            File.Delete(cached);
-                            throw new InvalidDataException($"Файл {file.Path} повреждён при загрузке. Попробуйте ещё раз.");
-                        }
-                    }
-                    else
-                    {
-                        ((IProgress<long>)bytes).Report(file.Size);
-                    }
-                    var target = Path.Combine(root, file.Path);
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    File.Copy(cached, target, overwrite: true);
-                    log?.Invoke($"[Lumora] Обновлён {file.Path}");
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            }));
-            foreach (var file in plan.Downloads)
-                index.Forget(file.Path);
-        }
-        index.Save();
+        var synchronizer = new BuildFileSynchronizer(api, store, settings);
+        await synchronizer.SyncAsync(session, manifest, instance,
+            reporter is null ? null : reporter.ReportBuildSync, log, ct);
     }
 
     private void WriteServerList(Guid buildId, BuildManifestDto manifest, InstanceSettings instance)

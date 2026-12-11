@@ -64,7 +64,7 @@ public partial class UpdateController : ObservableObject
             return;
         await CheckCoreAsync(silent: true);
         if (Available is { } release)
-            _services.Toasts.Show($"Вышла новая версия лаунчера — {release.Version.ToString(3)}", ToastKind.Info, "Обновить", () => _ = InstallAsync());
+            _services.Toasts.Show($"Вышла новая версия лаунчера — {release.Version.ToString(3)}", ToastKind.Info, "Обновить", () => _ = InstallAsync(), persistent: true);
     }
 
     private bool CanAct() => !IsBusy;
@@ -84,8 +84,6 @@ public partial class UpdateController : ObservableObject
         try
         {
             Available = await _updates.CheckAsync(AppVersion);
-            _services.Settings.LastUpdateCheck = DateTimeOffset.UtcNow;
-            _services.SaveSettingsSoon();
             Status = Available is { } r ? $"Доступна версия {r.Version.ToString(3)}." : "У вас последняя версия.";
         }
         catch (Exception e) when (e is HttpRequestException or InvalidDataException or TaskCanceledException or System.Text.Json.JsonException)
@@ -95,6 +93,10 @@ public partial class UpdateController : ObservableObject
         }
         finally
         {
+            // Record attempts too: a network outage must not cause a request on every launcher start.
+            // The explicit Check button remains available for an immediate retry.
+            _services.Settings.LastUpdateCheck = DateTimeOffset.UtcNow;
+            _services.SaveSettingsSoon();
             IsBusy = false;
         }
     }

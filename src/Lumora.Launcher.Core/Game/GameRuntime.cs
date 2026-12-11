@@ -170,6 +170,15 @@ public sealed class StageReporter(IProgress<InstallProgress> target)
         Report((double)done / total, $"{done / 1024.0 / 1024:0.0} из {total / 1024.0 / 1024:0.0} МБ · {speed:0.0} МБ/с", done >= total);
     }
 
+    public void ReportBuildSync(long processedBytes, long totalBytes, long networkBytes, int cachedFiles, string summary)
+    {
+        var seconds = Math.Max(0.5, (_clock.ElapsedMilliseconds - _stageStartMs) / 1000.0);
+        var speed = networkBytes / seconds / 1024 / 1024;
+        var fraction = totalBytes <= 0 ? 1 : (double)processedBytes / totalBytes;
+        var detail = $"{summary} · обработано {processedBytes / 1024.0 / 1024:0.0}/{totalBytes / 1024.0 / 1024:0.0} МБ · сеть {networkBytes / 1024.0 / 1024:0.0} МБ ({speed:0.0} МБ/с) · кэш {cachedFiles} файлов";
+        Report(fraction, detail, processedBytes >= totalBytes);
+    }
+
     /// <summary>Progress inside the current stage, 0..1, with a free-form detail line.</summary>
     public void ReportStage(double fraction, string detail) => Report(fraction, detail, force: fraction >= 1);
 

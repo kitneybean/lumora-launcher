@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -15,13 +16,14 @@ public enum ToastKind
     Error,
 }
 
-public sealed partial class ToastViewModel(ToastService owner, string message, ToastKind kind, string? actionText, Action? action)
+public sealed partial class ToastViewModel(ToastService owner, string message, ToastKind kind, string? actionText, Action? action, bool persistent)
     : ObservableObject
 {
     public string Message { get; } = message;
     public ToastKind Kind { get; } = kind;
     public string? ActionText { get; } = actionText;
     public bool HasAction => ActionText is not null;
+    public bool IsPersistent { get; } = persistent;
 
     public MaterialIconKind Icon => Kind switch
     {
@@ -54,13 +56,17 @@ public sealed class ToastService
 
     public ObservableCollection<ToastViewModel> Items { get; } = [];
 
-    public void Show(string message, ToastKind kind = ToastKind.Info, string? actionText = null, Action? action = null)
+    public void Show(string message, ToastKind kind = ToastKind.Info, string? actionText = null, Action? action = null, bool persistent = false)
     {
-        var toast = new ToastViewModel(this, message, kind, actionText, action);
+        var toast = new ToastViewModel(this, message, kind, actionText, action, persistent);
         Items.Add(toast);
         while (Items.Count > MaxVisible)
-            Items.RemoveAt(0);
-        _ = AutoDismissAsync(toast, kind == ToastKind.Error ? 8000 : 4500);
+        {
+            var removable = Items.FirstOrDefault(item => !item.IsPersistent) ?? Items[0];
+            Items.Remove(removable);
+        }
+        if (!persistent)
+            _ = AutoDismissAsync(toast, kind == ToastKind.Error ? 8000 : 4500);
     }
 
     public void Success(string message) => Show(message, ToastKind.Success);

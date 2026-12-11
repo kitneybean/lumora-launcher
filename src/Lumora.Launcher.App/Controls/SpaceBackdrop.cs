@@ -26,6 +26,9 @@ public sealed class SpaceBackdrop : Control
     public static readonly StyledProperty<bool> IsAnimatedProperty =
         AvaloniaProperty.Register<SpaceBackdrop, bool>(nameof(IsAnimated), true);
 
+    public static readonly StyledProperty<bool> SnowfallProperty =
+        AvaloniaProperty.Register<SpaceBackdrop, bool>(nameof(Snowfall));
+
     /// <summary>Planet center, relative to the control size.</summary>
     public static readonly StyledProperty<Point> PlanetCenterProperty =
         AvaloniaProperty.Register<SpaceBackdrop, Point>(nameof(PlanetCenter), new Point(0.86, 0.86));
@@ -40,7 +43,7 @@ public sealed class SpaceBackdrop : Control
 
     static SpaceBackdrop()
     {
-        AffectsRender<SpaceBackdrop>(SeedProperty, PixelScaleProperty, PlanetCenterProperty, PlanetSizeProperty, MoonCenterProperty);
+        AffectsRender<SpaceBackdrop>(SeedProperty, PixelScaleProperty, PlanetCenterProperty, PlanetSizeProperty, MoonCenterProperty, SnowfallProperty);
         ClipToBoundsProperty.OverrideDefaultValue<SpaceBackdrop>(true);
         IsHitTestVisibleProperty.OverrideDefaultValue<SpaceBackdrop>(false);
     }
@@ -48,6 +51,7 @@ public sealed class SpaceBackdrop : Control
     public int Seed { get => GetValue(SeedProperty); set => SetValue(SeedProperty, value); }
     public double PixelScale { get => GetValue(PixelScaleProperty); set => SetValue(PixelScaleProperty, value); }
     public bool IsAnimated { get => GetValue(IsAnimatedProperty); set => SetValue(IsAnimatedProperty, value); }
+    public bool Snowfall { get => GetValue(SnowfallProperty); set => SetValue(SnowfallProperty, value); }
     public Point PlanetCenter { get => GetValue(PlanetCenterProperty); set => SetValue(PlanetCenterProperty, value); }
     public double PlanetSize { get => GetValue(PlanetSizeProperty); set => SetValue(PlanetSizeProperty, value); }
     public Point MoonCenter { get => GetValue(MoonCenterProperty); set => SetValue(MoonCenterProperty, value); }
@@ -118,6 +122,9 @@ public sealed class SpaceBackdrop : Control
         using (context.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.None }))
             context.DrawImage(_bitmap, new Rect(0, 0, w, h), new Rect(0, 0, w * scale, h * scale));
 
+        if (Snowfall)
+            DrawSnowfall(context, w, h, scale);
+
         if (!IsAnimated)
             return;
 
@@ -136,6 +143,22 @@ public sealed class SpaceBackdrop : Control
         }
 
         DrawShootingStar(context, t, w, h, scale);
+    }
+
+    private void DrawSnowfall(DrawingContext context, int w, int h, double scale)
+    {
+        var random = new Random(Seed + 7919);
+        for (var i = 0; i < Math.Clamp(w * h / 520, 16, 48); i++)
+        {
+            var x = random.Next(w) * scale;
+            var y = random.Next(h) * scale;
+            var size = (random.Next(2) + 1) * scale;
+            var alpha = (byte)random.Next(70, 126);
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, 205, 240, 250));
+            var pen = new Pen(brush, Math.Max(1, scale * 0.45));
+            context.DrawLine(pen, new Point(x - size, y), new Point(x + size, y));
+            context.DrawLine(pen, new Point(x, y - size), new Point(x, y + size));
+        }
     }
 
     private void DrawShootingStar(DrawingContext context, double t, int w, int h, double scale)

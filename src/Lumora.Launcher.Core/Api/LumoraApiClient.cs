@@ -156,20 +156,42 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         await _http.GetStringAsync(YggdrasilUrl + "/", ct);
 
     /// <summary>Downloads a file to <paramref name="target"/>; launcher files need the access token.</summary>
-    public async Task DownloadAsync(string url, string target, AccountSession? session, IProgress<long>? bytes, CancellationToken ct = default)
+    public async Task DownloadAsync(string url, string target, AccountSession? session, IProgress<long>? bytes, CancellationToken ct = default,
+        IProgress<long>? resumedBytes = null)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        if (session is not null && url.StartsWith(ServerUrl, StringComparison.OrdinalIgnoreCase))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
+        var tmp = target + ".part";
+        var offset = File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
+        using var request = CreateDownloadRequest(url, session);
+        if (offset > 0)
+            request.Headers.Range = new RangeHeaderValue(offset, null);
+
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new SessionExpiredException("Сессия истекла. Войдите заново.");
+        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && offset > 0)
+        {
+            response.Dispose();
+            File.Delete(tmp);
+            await DownloadAsync(url, target, session, bytes, ct, resumedBytes);
+            return;
+        }
         response.EnsureSuccessStatusCode();
 
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
-        var tmp = target + ".part";
+        var append = offset > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+        if (response.StatusCode == HttpStatusCode.PartialContent
+            && (response.Content.Headers.ContentRange?.From != offset || offset == 0))
+        {
+            File.Delete(tmp);
+            throw new InvalidDataException("Сервер вернул неверный диапазон при докачке файла.");
+        }
+        if (append)
+            resumedBytes?.Report(offset);
+
+        var expectedResponseBytes = response.Content.Headers.ContentLength;
+        var expectedFileBytes = append ? response.Content.Headers.ContentRange?.To + 1 : expectedResponseBytes;
         await using (var source = await response.Content.ReadAsStreamAsync(ct))
-        await using (var file = File.Create(tmp))
+        await using (var file = new FileStream(tmp, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
             var buffer = new byte[81920];
             int read;
@@ -178,8 +200,35 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
                 await file.WriteAsync(buffer.AsMemory(0, read), ct);
                 bytes?.Report(read);
             }
+            await file.FlushAsync(ct);
         }
+
+        var actualFileBytes = new FileInfo(tmp).Length;
+        if (expectedResponseBytes is { } expectedReadBytes && actualFileBytes - (append ? offset : 0) != expectedReadBytes
+            || expectedFileBytes is { } expectedTotalBytes && actualFileBytes != expectedTotalBytes)
+            throw new InvalidDataException("Сервер завершил передачу файла раньше ожидаемого размера. Повторите загрузку.");
         File.Move(tmp, target, overwrite: true);
+    }
+
+    private HttpRequestMessage CreateDownloadRequest(string url, AccountSession? session)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (session is not null && IsServerOrigin(url))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+        return request;
+    }
+
+    private bool IsServerOrigin(string url)
+    {
+        if (!Uri.TryCreate(ServerUrl, UriKind.Absolute, out var server)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var target)
+            || !string.IsNullOrEmpty(server.UserInfo)
+            || !string.IsNullOrEmpty(target.UserInfo))
+            return false;
+
+        return string.Equals(server.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(server.IdnHost, target.IdnHost, StringComparison.OrdinalIgnoreCase)
+            && server.Port == target.Port;
     }
 
     private async Task<T> GetLauncherAsync<T>(AccountSession session, string path, CancellationToken ct)

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -53,7 +54,7 @@ void Shot(string name)
     Pump(250);
     var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("No frame rendered");
     var path = Path.Combine(output, name + ".png");
-    frame.Save(path, quality: null);
+    frame.Save(path, PngBitmapEncoderOptions.Default);
     Console.WriteLine(path);
 }
 
@@ -119,6 +120,11 @@ services.ApplyTheme();
 shell.GoTo(shell.Servers);
 WaitFor(() => !tech.IsInstalling);
 Shot("09-servers-light");
+
+shell.Settings.SelectedTheme = shell.Settings.Themes.First(theme => theme.Value == "winter");
+root.Toasts.Items.Clear();
+Pump(250);
+Shot("10-servers-winter");
 
 window.Close();
 try { Directory.Delete(dataDir, recursive: true); } catch (IOException) { }

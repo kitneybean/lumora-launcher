@@ -10,4 +10,7 @@ public partial class Appearance : ObservableObject
 
     [ObservableProperty]
     public partial bool AnimateBackground { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool IsWinter { get; set; }
 }

@@ -74,15 +74,20 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         if (asset is null)
             return null;
 
-        string? sha256 = null;
-        if (release.Assets.FirstOrDefault(a => a.Name == ChecksumsAsset) is { } sums)
-            sha256 = ParseChecksums(await http.GetStringAsync(sums.DownloadUrl, ct)).GetValueOrDefault(asset.Name);
+        var sums = release.Assets.FirstOrDefault(a => a.Name == ChecksumsAsset)
+            ?? throw new InvalidDataException("Релиз не содержит checksums.txt; безопасное обновление недоступно.");
+        var hashes = ParseChecksums(await http.GetStringAsync(sums.DownloadUrl, ct));
+        if (!hashes.TryGetValue(asset.Name, out var sha256) || !IsSha256(sha256))
+            throw new InvalidDataException($"В checksums.txt отсутствует корректный SHA-256 для {asset.Name}.");
         return new ReleaseInfo(version, release.TagName, release.Body, release.HtmlUrl, asset.Name, asset.DownloadUrl, asset.Size, sha256);
     }
 
     /// <summary>Downloads and unpacks the release next to the launcher; returns the staging folder.</summary>
     public async Task<string> DownloadAsync(ReleaseInfo release, string workDir, IProgress<double>? progress, CancellationToken ct = default)
     {
+        if (!IsSha256(release.Sha256))
+            throw new InvalidDataException("Для архива обновления нет корректной SHA-256 контрольной суммы.");
+
         Directory.CreateDirectory(workDir);
         var zipPath = Path.Combine(workDir, release.AssetName);
         using (var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct))
@@ -103,12 +108,11 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             }
         }
 
-        if (release.Sha256 is { } expected)
         {
             string actual;
             await using (var stream = File.OpenRead(zipPath))
                 actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
-            if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+            if (!actual.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 File.Delete(zipPath);
                 throw new InvalidDataException("Обновление скачано с ошибкой (контрольная сумма не совпала). Попробуйте ещё раз.");
@@ -204,6 +208,9 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             .Where(p => p.Length == 2)
             .GroupBy(p => p[1].TrimStart('*'))
             .ToDictionary(g => g.Key, g => g.First()[0].ToLowerInvariant());
+
+    private static bool IsSha256(string? value) => value is { Length: 64 }
+        && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
 
     internal sealed record GitHubRelease(
         [property: JsonPropertyName("tag_name")] string TagName,

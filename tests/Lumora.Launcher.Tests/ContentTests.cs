@@ -78,7 +78,7 @@ public sealed class ContentTests : IDisposable
             .OnBytes("/data/API/api.jar", JarApi));
 
         var result = await installer.InstallAsync(instance, ContentSource.Modrinth, "MODA", ContentKind.Mod);
-        Assert.Equal(["Mod A", "Fabric API"], result.Added.Select(e => e.Title).ToArray());
+        Assert.Equal(["Mod A", "Fabric API"], result.Added.Select(e => e.Title!).ToArray());
         Assert.True(result.Added[1].IsDependency);
         var mods = Path.Combine(store.GameDir(instance.Id), "mods");
         Assert.True(File.Exists(Path.Combine(mods, "mod-a.jar")));

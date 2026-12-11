@@ -134,7 +134,7 @@
                                                         <TextBlock Grid.Column="1" Classes="muted" Text="{Binding ProgressValue, StringFormat={}{0:0}%}" />
                                                     </Grid>
                                                     <ProgressBar Value="{Binding ProgressValue}" IsIndeterminate="{Binding ProgressIndeterminate}" Maximum="100" />
-                                                    <TextBlock Classes="muted" Text="{Binding ProgressDetail}" />
+                                                    <TextBlock Classes="muted" Text="{Binding ProgressDetail}" TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <Button Grid.Column="1" Classes="ghost" Content="Отмена" VerticalAlignment="Center" Command="{Binding CancelCommand}" />
                                             </Grid>

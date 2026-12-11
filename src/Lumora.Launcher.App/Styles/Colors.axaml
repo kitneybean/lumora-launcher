@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:svc="using:Lumora.Launcher.App.Services">
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
             <SolidColorBrush x:Key="Lumora.Bg" Color="#0D0F13" />
@@ -71,6 +72,42 @@
             <LinearGradientBrush x:Key="Lumora.BackdropScrimSide" StartPoint="0%,0%" EndPoint="100%,0%">
                 <GradientStop Offset="0" Color="#F7F4F6F8" />
                 <GradientStop Offset="1" Color="#CCF4F6F8" />
+            </LinearGradientBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="{x:Static svc:AppServices.WinterThemeVariant}">
+            <SolidColorBrush x:Key="Lumora.Bg" Color="#0B1320" />
+            <SolidColorBrush x:Key="Lumora.Sidebar" Color="#0D1827" />
+            <SolidColorBrush x:Key="Lumora.Surface" Color="#121F30" />
+            <SolidColorBrush x:Key="Lumora.SurfaceHover" Color="#192A3E" />
+            <SolidColorBrush x:Key="Lumora.SurfaceSunken" Color="#09111C" />
+            <SolidColorBrush x:Key="Lumora.Border" Color="#23374A" />
+            <SolidColorBrush x:Key="Lumora.BorderStrong" Color="#355268" />
+            <SolidColorBrush x:Key="Lumora.Text" Color="#EDF7FC" />
+            <SolidColorBrush x:Key="Lumora.TextSecondary" Color="#A9C1D0" />
+            <SolidColorBrush x:Key="Lumora.TextMuted" Color="#8EA8BA" />
+            <SolidColorBrush x:Key="Lumora.Accent" Color="#75DBE8" />
+            <SolidColorBrush x:Key="Lumora.AccentHover" Color="#97E9F3" />
+            <SolidColorBrush x:Key="Lumora.AccentPressed" Color="#55C3D3" />
+            <SolidColorBrush x:Key="Lumora.OnAccent" Color="#08202B" />
+            <SolidColorBrush x:Key="Lumora.AccentSoft" Color="#1F75DBE8" />
+            <SolidColorBrush x:Key="Lumora.AccentText" Color="#9DEBF3" />
+            <SolidColorBrush x:Key="Lumora.Warning" Color="#F3C56C" />
+            <SolidColorBrush x:Key="Lumora.WarningSoft" Color="#1FF3C56C" />
+            <SolidColorBrush x:Key="Lumora.Danger" Color="#F28086" />
+            <SolidColorBrush x:Key="Lumora.DangerSoft" Color="#1FF28086" />
+            <SolidColorBrush x:Key="Lumora.Info" Color="#83B4FF" />
+            <SolidColorBrush x:Key="Lumora.InfoSoft" Color="#1F83B4FF" />
+            <SolidColorBrush x:Key="Lumora.Overlay" Color="#9906111D" />
+            <x:Double x:Key="Lumora.BackdropOpacity">1</x:Double>
+            <LinearGradientBrush x:Key="Lumora.BackdropScrim" StartPoint="0%,0%" EndPoint="0%,100%">
+                <GradientStop Offset="0" Color="#E60B1320" />
+                <GradientStop Offset="0.3" Color="#B80B1320" />
+                <GradientStop Offset="1" Color="#800B1320" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="Lumora.BackdropScrimSide" StartPoint="0%,0%" EndPoint="100%,0%">
+                <GradientStop Offset="0" Color="#F00B1320" />
+                <GradientStop Offset="0.6" Color="#C70B1320" />
+                <GradientStop Offset="1" Color="#800B1320" />
             </LinearGradientBrush>
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>

@@ -3,6 +3,7 @@
              xmlns:mi="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
              x:Class="Lumora.Launcher.App.App"
              xmlns:local="using:Lumora.Launcher.App"
+             xmlns:svc="using:Lumora.Launcher.App.Services"
              RequestedThemeVariant="Dark">
 
     <Application.DataTemplates>

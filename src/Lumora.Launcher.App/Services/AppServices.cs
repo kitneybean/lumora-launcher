@@ -15,6 +15,8 @@ namespace Lumora.Launcher.App.Services;
 /// <summary>Composition root: every service the view models need.</summary>
 public sealed class AppServices
 {
+    public static ThemeVariant WinterThemeVariant { get; } = new("Winter", ThemeVariant.Dark);
+
     public AppServices(SettingsStore store, ILumoraApi api, IGameService game, IServerStatusService status, bool isDemo)
     {
         Store = store;
@@ -30,6 +32,7 @@ public sealed class AppServices
         {
             ShowBackground = Settings.ShowBackground,
             AnimateBackground = Settings.AnimateBackground,
+            IsWinter = Settings.Theme == "winter",
         };
         Updates = new UpdateController(this, Lumora.Launcher.Core.Api.LumoraApiClient.CreateHttpClient(Settings.ProxyUrl));
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
@@ -66,11 +69,13 @@ public sealed class AppServices
 
     public void ApplyTheme()
     {
+        Appearance.IsWinter = Settings.Theme == "winter";
         if (Application.Current is { } app)
         {
             app.RequestedThemeVariant = Settings.Theme switch
             {
                 "light" => ThemeVariant.Light,
+                "winter" => WinterThemeVariant,
                 // Resolve "system" explicitly: resource lookups need a concrete Light/Dark variant.
                 "system" => app.PlatformSettings?.GetColorValues().ThemeVariant == Avalonia.Platform.PlatformThemeVariant.Light
                     ? ThemeVariant.Light

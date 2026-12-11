@@ -17,6 +17,7 @@
 | ![Вход](docs/screenshots/01-login.png) | ![Установка сборки](docs/screenshots/03-installing.png) |
 | ![Опциональные моды](docs/screenshots/04-build-mods.png) | ![Память](docs/screenshots/05-settings-memory.png) |
 | ![Скин](docs/screenshots/07-skin.png) | ![Консоль](docs/screenshots/08-console.png) |
+| ![Зимняя тема](docs/screenshots/10-servers-winter.png) | |
 
 ## Как это работает
 
@@ -61,6 +62,9 @@ dotnet run --project tools/Lumora.Launcher.Smoke -- --server http://localhost:50
 ```bash
 dotnet run --project tools/Lumora.Launcher.Screenshots -- docs/screenshots
 ```
+
+В настройках лаунчера можно включить зимнюю палитру: она добавляет холодные оттенки и неподвижные снежинки к фону.
+Обычные тёмная и светлая темы остаются доступны.
 
 Параметр запуска `--data <папка>` (или переменная `LUMORA_HOME`) задаёт папку с настройками — удобно для тестов.
 

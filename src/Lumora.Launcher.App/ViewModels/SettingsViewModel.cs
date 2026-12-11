@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Lumora.Launcher.App.Services;
+using Lumora.Launcher.Core.Updates;
 using Lumora.Launcher.Core.Settings;
 
 namespace Lumora.Launcher.App.ViewModels;
@@ -56,6 +56,7 @@ public partial class SettingsViewModel : ViewModelBase
     public IReadOnlyList<Choice<string>> Themes { get; } =
     [
         new("dark", "Тёмная"),
+        new("winter", "Зимняя"),
         new("light", "Светлая"),
         new("system", "Как в системе"),
     ];
@@ -171,9 +172,9 @@ public partial class SettingsViewModel : ViewModelBase
             var logs = _services.Paths.LogsDirectory;
             Directory.CreateDirectory(logs);
             var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            var zip = Path.Combine(desktop, $"lumora-logs-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
-            await Task.Run(() => ZipFile.CreateFromDirectory(logs, zip));
-            _services.Toasts.Show($"Логи сохранены: {Path.GetFileName(zip)} на рабочем столе", ToastKind.Success,
+            var zip = Path.Combine(desktop, $"lumora-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
+            await DiagnosticsArchive.CreateAsync(logs, zip, UpdateService.CurrentVersion);
+            _services.Toasts.Show($"Диагностика сохранена: {Path.GetFileName(zip)} на рабочем столе", ToastKind.Success,
                 "Показать", () => _services.Platform.OpenFolder(desktop));
         }
         catch (Exception e)

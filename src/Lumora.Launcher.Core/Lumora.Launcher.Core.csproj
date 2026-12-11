@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Lumora.Launcher.Tests" />
+    <InternalsVisibleTo Include="Lumora" />
   </ItemGroup>
 
   <ItemGroup>

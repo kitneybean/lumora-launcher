@@ -28,6 +28,31 @@ public class FileSyncPlannerTests
     }
 
     [Fact]
+    public void Next_revision_downloads_only_changed_and_new_files()
+    {
+        var revisionOne = new[]
+        {
+            File("mods/unchanged.jar", "same"),
+            File("mods/changed.jar", "old"),
+            File("mods/removed.jar", "removed"),
+        };
+        var local = revisionOne.ToDictionary(file => file.Path, file => file.Sha1);
+        var revisionTwo = new[]
+        {
+            File("mods/unchanged.jar", "same"),
+            File("mods/changed.jar", "new"),
+            File("mods/added.jar", "added"),
+        };
+
+        var plan = FileSyncPlanner.Plan(revisionTwo, Rules, new Dictionary<string, bool>(),
+            path => local.GetValueOrDefault(path), local.Keys);
+
+        Assert.Equal(["mods/changed.jar", "mods/added.jar"], plan.Downloads.Select(file => file.Path).ToArray());
+        Assert.Equal(2, plan.Downloads.Sum(file => file.Size));
+        Assert.Equal(["mods/removed.jar"], plan.Deletions);
+    }
+
+    [Fact]
     public void Strict_folder_loses_unknown_files_but_other_folders_keep_them()
     {
         var files = new[] { File("mods/a.jar", "aaa"), File("config/c.toml", "ccc") };
