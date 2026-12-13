@@ -194,8 +194,7 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             var isDirectory = entry.FullName.EndsWith('/');
             var relativePath = isDirectory ? entry.FullName[..^1] : entry.FullName;
             var segments = relativePath.Split('/');
-            if (relativePath.Length == 0 || segments.Any(segment => segment.Length == 0 || segment is "." or ".."
-                || segment.Contains(':') || segment.Any(c => char.IsControl(c) || invalidNameChars.Contains(c))))
+            if (relativePath.Length == 0 || segments.Any(segment => !IsSafeArchivePathSegment(segment, invalidNameChars)))
                 throw new InvalidDataException($"Архив обновления содержит небезопасный путь: {entry.FullName}.");
 
             var outputPath = Path.GetFullPath(Path.Combine(staging, relativePath.Replace('/', Path.DirectorySeparatorChar)));
@@ -228,6 +227,25 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             if (entryBytes != entry.Length)
                 throw new InvalidDataException($"Размер файла {entry.FullName} не совпадает с ZIP metadata.");
         }
+    }
+
+    private static bool IsSafeArchivePathSegment(string segment, HashSet<char> invalidNameChars)
+    {
+        if (segment.Length == 0 || segment is "." or ".." || segment[^1] is '.' or ' '
+            || segment.Contains(':') || segment.Any(c => char.IsControl(c) || invalidNameChars.Contains(c)))
+            return false;
+
+        var deviceName = segment.Split('.', 2)[0].TrimEnd(' ', '.');
+        if (deviceName.Equals("CON", StringComparison.OrdinalIgnoreCase)
+            || deviceName.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+            || deviceName.Equals("AUX", StringComparison.OrdinalIgnoreCase)
+            || deviceName.Equals("NUL", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return !(deviceName.Length == 4
+            && (deviceName.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
+                || deviceName.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
+            && deviceName[3] is >= '1' and <= '9' or '\u00B9' or '\u00B2' or '\u00B3');
     }
 
     /// <summary>True if the launcher can replace its own files (portable install in a writable folder).</summary>
