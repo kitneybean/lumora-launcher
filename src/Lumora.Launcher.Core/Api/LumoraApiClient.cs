@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -161,6 +162,21 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
         var tmp = target + ".part";
+        var sourceFile = tmp + ".source";
+        var sourceFingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        if (File.Exists(tmp) && (!File.Exists(sourceFile)
+            || !string.Equals(await File.ReadAllTextAsync(sourceFile, ct), sourceFingerprint, StringComparison.Ordinal)))
+        {
+            File.Delete(tmp);
+            File.Delete(sourceFile);
+        }
+        else if (!File.Exists(tmp) && File.Exists(sourceFile))
+        {
+            File.Delete(sourceFile);
+        }
+        if (!File.Exists(tmp))
+            await File.WriteAllTextAsync(sourceFile, sourceFingerprint, Encoding.ASCII, ct);
+
         var offset = File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
         using var request = CreateDownloadRequest(url, session);
         if (offset > 0)
@@ -180,9 +196,11 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
 
         var append = offset > 0 && response.StatusCode == HttpStatusCode.PartialContent;
         if (response.StatusCode == HttpStatusCode.PartialContent
-            && (response.Content.Headers.ContentRange?.From != offset || offset == 0))
+            && (response.Content.Headers.ContentRange?.Unit != "bytes"
+                || response.Content.Headers.ContentRange.From != offset || offset == 0))
         {
             File.Delete(tmp);
+            File.Delete(sourceFile);
             throw new InvalidDataException("Сервер вернул неверный диапазон при докачке файла.");
         }
         if (append)
@@ -208,6 +226,7 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
             || expectedFileBytes is { } expectedTotalBytes && actualFileBytes != expectedTotalBytes)
             throw new InvalidDataException("Сервер завершил передачу файла раньше ожидаемого размера. Повторите загрузку.");
         File.Move(tmp, target, overwrite: true);
+        File.Delete(sourceFile);
     }
 
     private HttpRequestMessage CreateDownloadRequest(string url, AccountSession? session)
