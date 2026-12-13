@@ -43,13 +43,25 @@ public class UpdateServiceTests
                 continue;
             try
             {
-                using var process = Process.GetProcessById(processId);
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
-                }
+                await StopProcessAsync(Process.GetProcessById(processId));
             }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
+    }
+
+    private static async Task StopProcessAsync(Process process)
+    {
+        using (process)
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException) { }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
             catch (System.ComponentModel.Win32Exception) { }
@@ -359,6 +371,7 @@ public class UpdateServiceTests
         var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
         var staging = Directory.CreateDirectory(Path.Combine(updates, "staging")).FullName;
         var log = Path.Combine(updates, "launcher-update.log");
+        Process? updater = null;
         try
         {
             WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nsleep 30");
@@ -370,7 +383,7 @@ public class UpdateServiceTests
             var script = Path.Combine(updates, "apply-update.sh");
             File.WriteAllText(script, UpdateService.UnixScript(staging, install + Path.DirectorySeparatorChar, "Lumora", int.MaxValue));
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            using var updater = Process.Start(new ProcessStartInfo("/bin/sh", [script])
+            updater = Process.Start(new ProcessStartInfo("/bin/sh", [script])
             {
                 WorkingDirectory = updates,
                 UseShellExecute = false,
@@ -387,6 +400,8 @@ public class UpdateServiceTests
         }
         finally
         {
+            if (updater is not null)
+                await StopProcessAsync(updater);
             await StopRecordedUnixLaunchersAsync(log);
             try { Directory.Delete(root, recursive: true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -404,6 +419,7 @@ public class UpdateServiceTests
         var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
         var staging = Directory.CreateDirectory(Path.Combine(updates, "staging")).FullName;
         var log = Path.Combine(updates, "launcher-update.log");
+        Process? updater = null;
         try
         {
             WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nsleep 30");
@@ -415,7 +431,7 @@ public class UpdateServiceTests
             var script = Path.Combine(updates, "apply-update.sh");
             File.WriteAllText(script, UpdateService.UnixScript(staging, install + Path.DirectorySeparatorChar, "Lumora", int.MaxValue));
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            using var updater = Process.Start(new ProcessStartInfo("/bin/sh", [script])
+            updater = Process.Start(new ProcessStartInfo("/bin/sh", [script])
             {
                 WorkingDirectory = updates,
                 UseShellExecute = false,
@@ -434,6 +450,8 @@ public class UpdateServiceTests
         }
         finally
         {
+            if (updater is not null)
+                await StopProcessAsync(updater);
             await StopRecordedUnixLaunchersAsync(log);
             try { Directory.Delete(root, recursive: true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
