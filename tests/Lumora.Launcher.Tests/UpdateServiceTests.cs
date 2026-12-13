@@ -58,7 +58,7 @@ public class UpdateServiceTests
             try
             {
                 if (!process.HasExited)
-                    process.Kill(entireProcessTree: true);
+                    process.Kill();
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             }
             catch (TimeoutException) { }
@@ -374,8 +374,8 @@ public class UpdateServiceTests
         Process? updater = null;
         try
         {
-            WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nsleep 30");
-            WriteUnixExecutable(Path.Combine(staging, "Lumora"), "printf new > new-started.marker\nsleep 30");
+            WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nexec sleep 30");
+            WriteUnixExecutable(Path.Combine(staging, "Lumora"), "printf new > new-started.marker\nexec sleep 30");
             File.WriteAllText(Path.Combine(install, "version.txt"), "old");
             File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
             File.WriteAllText(Path.Combine(staging, "version.txt"), "updated");
@@ -422,7 +422,7 @@ public class UpdateServiceTests
         Process? updater = null;
         try
         {
-            WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nsleep 30");
+            WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nexec sleep 30");
             WriteUnixExecutable(Path.Combine(staging, "Lumora"), "printf new > new-started.marker\nexit 1");
             File.WriteAllText(Path.Combine(install, "version.txt"), "old");
             File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
