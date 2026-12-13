@@ -70,7 +70,8 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
     {
         if (release.Draft || release.Prerelease || ParseVersion(release.TagName) is not { } version || version <= current)
             return null;
-        var asset = release.Assets.FirstOrDefault(a => a.Name.EndsWith($"-{rid}.zip", StringComparison.OrdinalIgnoreCase));
+        var asset = release.Assets.FirstOrDefault(a => IsSafeAssetName(a.Name)
+            && a.Name.EndsWith($"-{rid}.zip", StringComparison.OrdinalIgnoreCase));
         if (asset is null)
             return null;
 
@@ -87,6 +88,8 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
     {
         if (!IsSha256(release.Sha256))
             throw new InvalidDataException("Для архива обновления нет корректной SHA-256 контрольной суммы.");
+        if (!IsSafeAssetName(release.AssetName))
+            throw new InvalidDataException("Имя архива обновления содержит недопустимый путь.");
 
         Directory.CreateDirectory(workDir);
         var zipPath = Path.Combine(workDir, release.AssetName);
@@ -282,6 +285,12 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
 
     private static bool IsSha256(string? value) => value is { Length: 64 }
         && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
+
+    private static bool IsSafeAssetName(string? name) => name is { Length: > 0 and <= 240 }
+        && name is not "." and not ".."
+        && !name.Contains('/') && !name.Contains('\\')
+        && !name.Any(c => char.IsControl(c) || "<>:\"|?*".IndexOf(c) >= 0)
+        && string.Equals(Path.GetFileName(name), name, StringComparison.Ordinal);
 
     internal sealed record GitHubRelease(
         [property: JsonPropertyName("tag_name")] string TagName,
