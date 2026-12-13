@@ -8,6 +8,7 @@ internal static partial class DiagnosticLogRedactor
     public static string Redact(string value)
     {
         value = PrivateKeyRegex().Replace(value, "[PRIVATE KEY REDACTED]");
+        value = AuthorizationFieldRegex().Replace(value, "$1[REDACTED]");
         value = BearerTokenRegex().Replace(value, "Bearer [REDACTED]");
         value = BasicAuthRegex().Replace(value, "Basic [REDACTED]");
         value = CookieHeaderRegex().Replace(value, "$1[REDACTED]");
@@ -22,6 +23,9 @@ internal static partial class DiagnosticLogRedactor
 
     [GeneratedRegex(@"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}")]
     private static partial Regex BearerTokenRegex();
+
+    [GeneratedRegex("""(?i)(["']?\bauthorization\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n,;}\]]+)""")]
+    private static partial Regex AuthorizationFieldRegex();
 
     [GeneratedRegex(@"(?i)\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}")]
     private static partial Regex BasicAuthRegex();

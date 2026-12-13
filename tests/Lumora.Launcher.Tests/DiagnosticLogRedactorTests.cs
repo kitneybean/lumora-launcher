@@ -10,6 +10,8 @@ public sealed class DiagnosticLogRedactorTests
     [InlineData("{\"refresh_token\":\"refresh-secret\"}", "refresh-secret", "[REDACTED]")]
     [InlineData("password: hunter2", "hunter2", "[REDACTED]")]
     [InlineData("Authorization: Bearer abcdefghijklmnop", "abcdefghijklmnop", "[REDACTED]")]
+    [InlineData("Authorization: ApiKey short", "ApiKey short", "[REDACTED]")]
+    [InlineData("{\"authorization\":\"Custom scheme-secret\"}", "Custom scheme-secret", "[REDACTED]")]
     [InlineData("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue123", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue123", "[JWT REDACTED]")]
     public void Redacts_credentials_from_common_log_formats(string line, string secret, string marker)
     {
