@@ -70,13 +70,18 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
     {
         if (release.Draft || release.Prerelease || ParseVersion(release.TagName) is not { } version || version <= current)
             return null;
-        var asset = release.Assets.FirstOrDefault(a => IsSafeAssetName(a.Name)
-            && a.Name.EndsWith($"-{rid}.zip", StringComparison.OrdinalIgnoreCase));
-        if (asset is null)
+        var matchingAssets = release.Assets.Where(a => IsSafeAssetName(a.Name)
+            && a.Name.EndsWith($"-{rid}.zip", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matchingAssets.Length == 0)
             return null;
+        if (matchingAssets.Length != 1)
+            throw new InvalidDataException($"Релиз содержит несколько архивов для платформы {rid}.");
+        var asset = matchingAssets[0];
 
-        var sums = release.Assets.FirstOrDefault(a => a.Name == ChecksumsAsset)
-            ?? throw new InvalidDataException("Релиз не содержит checksums.txt; безопасное обновление недоступно.");
+        var checksumAssets = release.Assets.Where(a => a.Name == ChecksumsAsset).ToArray();
+        if (checksumAssets.Length != 1)
+            throw new InvalidDataException("Релиз должен содержать ровно один checksums.txt; безопасное обновление недоступно.");
+        var sums = checksumAssets[0];
         var hashes = ParseChecksums(await http.GetStringAsync(sums.DownloadUrl, ct));
         if (!hashes.TryGetValue(asset.Name, out var sha256) || !IsSha256(sha256))
             throw new InvalidDataException($"В checksums.txt отсутствует корректный SHA-256 для {asset.Name}.");
