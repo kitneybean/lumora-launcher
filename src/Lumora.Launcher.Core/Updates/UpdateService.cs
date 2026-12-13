@@ -191,13 +191,20 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             if ($process) { Wait-Process -Id $ProcessId }
             if (-not (Test-Path -LiteralPath $Staging -PathType Container)) { throw "Staging folder missing: $Staging" }
             if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
-            if (Test-Path -LiteralPath $InstallDir) { Copy-Item -LiteralPath $InstallDir -Destination $backup -Recurse -Force }
+            New-Item -ItemType Directory -Path $backup -Force | Out-Null
+            if (Test-Path -LiteralPath $InstallDir -PathType Container) {
+                Get-ChildItem -LiteralPath $InstallDir -Force | Copy-Item -Destination $backup -Recurse -Force
+            }
             else { New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null }
             & robocopy $Staging $InstallDir /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
             if ($LASTEXITCODE -ge 8) { throw "File copy failed with robocopy exit code $LASTEXITCODE" }
             $exePath = Join-Path $InstallDir $Executable
             if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "Updated executable missing: $exePath" }
-            Start-Process -FilePath $exePath -WorkingDirectory $InstallDir
+            $updated = Start-Process -FilePath $exePath -WorkingDirectory $InstallDir -PassThru
+            Write-Log "Started updated launcher process $($updated.Id); checking startup."
+            Start-Sleep -Seconds 10
+            $updated.Refresh()
+            if ($updated.HasExited) { throw "Updated launcher exited during startup with code $($updated.ExitCode)." }
             Write-Log 'Update applied and launcher restarted.'
             Remove-Item -LiteralPath $Staging -Recurse -Force
             Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
@@ -206,13 +213,17 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             Write-Log "Update failed: $_"
             if (Test-Path -LiteralPath $backup) {
                 try {
-                    Get-ChildItem -LiteralPath $InstallDir -Force | Remove-Item -Recurse -Force
-                    Get-ChildItem -LiteralPath $backup -Force | ForEach-Object {
-                        Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force
+                    if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) {
+                        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
                     }
+                    Get-ChildItem -LiteralPath $InstallDir -Force | Remove-Item -Recurse -Force
+                    Get-ChildItem -LiteralPath $backup -Force | Copy-Item -Destination $InstallDir -Recurse -Force
                     $oldExe = Join-Path $InstallDir $Executable
-                    if (Test-Path -LiteralPath $oldExe) { Start-Process -FilePath $oldExe -WorkingDirectory $InstallDir }
-                    Write-Log 'Previous installation restored and restarted.'
+                    if (Test-Path -LiteralPath $oldExe) {
+                        $restored = Start-Process -FilePath $oldExe -WorkingDirectory $InstallDir -PassThru
+                        Write-Log "Previous installation restored and restarted as process $($restored.Id)."
+                    }
+                    else { Write-Log "Rollback could not find previous executable: $oldExe" }
                 } catch { Write-Log "Rollback failed: $_" }
             }
             exit 1

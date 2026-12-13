@@ -20,6 +20,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lumora.Launcher.Core\Lumora.Launcher.Core.csproj" />
+    <ProjectReference Include="..\Lumora.Launcher.FakeUpdater\Lumora.Launcher.FakeUpdater.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <Target Name="CopyFakeUpdaterFixture" AfterTargets="Build">
+    <ItemGroup>
+      <FakeUpdaterFixture Include="..\Lumora.Launcher.FakeUpdater\bin\$(Configuration)\net10.0\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FakeUpdaterFixture)" DestinationFolder="$(OutDir)fake-updater" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

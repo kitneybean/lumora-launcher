@@ -18,10 +18,13 @@ internal static class DiagnosticsArchive
     private const int MaxFileBytes = 5 * 1024 * 1024;
     private const int MaxTotalBytes = 20 * 1024 * 1024;
 
-    public static async Task CreateAsync(string logsDirectory, string destination, Version launcherVersion)
+    public static async Task CreateAsync(string logsDirectory, string destination, Version launcherVersion, IEnumerable<string>? additionalLogFiles = null)
     {
         Directory.CreateDirectory(logsDirectory);
         var selected = Directory.EnumerateFiles(logsDirectory, "*.log", SearchOption.TopDirectoryOnly)
+            .Concat(additionalLogFiles ?? [])
+            .Where(File.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(path => new FileInfo(path))
             .OrderByDescending(file => file.LastWriteTimeUtc)
             .Take(MaxFiles)

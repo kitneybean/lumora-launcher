@@ -3,12 +3,24 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Lumora.Launcher.Core.Updates;
 
 namespace Lumora.Launcher.Tests;
 
 public class UpdateServiceTests
 {
+    private static async Task<string?> ReadLogAsync(string path, int attempts = 1)
+    {
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (IOException) when (attempt + 1 < attempts) { await Task.Delay(50); }
+            catch (IOException) { return null; }
+        }
+        return null;
+    }
+
     private sealed class FakeGitHub(Dictionary<string, Func<HttpResponseMessage>> routes) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
@@ -153,7 +165,7 @@ public class UpdateServiceTests
     public async Task Missing_repository_is_reported() =>
         await Assert.ThrowsAsync<InvalidOperationException>(() => new UpdateService(new HttpClient(), () => null).CheckAsync());
 
-    /// <summary>Runs the real update script from paths with spaces and checks it waits, swaps files, and logs restart.</summary>
+    /// <summary>Runs the real update script from paths with spaces and checks a live new process survives startup validation.</summary>
     [Fact]
     public async Task Windows_script_swaps_files_and_restarts()
     {
@@ -162,28 +174,142 @@ public class UpdateServiceTests
         var root = Path.Combine(Path.GetTempPath(), "lumora apply " + Guid.NewGuid().ToString("N"));
         var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
         var staging = Directory.CreateDirectory(Path.Combine(root, "staging")).FullName;
+        var waitingDir = Directory.CreateDirectory(Path.Combine(root, "running launcher")).FullName;
+        var fakeLauncher = Path.Combine(AppContext.BaseDirectory, "fake-updater");
         try
         {
-            File.Copy(Path.Combine(Environment.SystemDirectory, "hostname.exe"), Path.Combine(install, "Lumora.exe"));
-            File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
+            foreach (var file in Directory.EnumerateFiles(fakeLauncher))
+                File.Copy(file, Path.Combine(waitingDir, Path.GetFileName(file)));
+            File.WriteAllText(Path.Combine(waitingDir, "version.txt"), "wait");
+            foreach (var file in Directory.EnumerateFiles(fakeLauncher))
+                File.Copy(file, Path.Combine(install, Path.GetFileName(file)));
+            foreach (var file in Directory.EnumerateFiles(fakeLauncher))
+                File.Copy(file, Path.Combine(staging, Path.GetFileName(file)));
+            File.WriteAllText(Path.Combine(install, "version.txt"), "old");
             File.WriteAllText(Path.Combine(staging, "version.txt"), "updated");
+            File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
 
-            using var running = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "ping -n 3 127.0.0.1 >nul"]) { CreateNoWindow = true })!;
-            UpdateService.ApplyAndRestart(staging, install, "Lumora.exe", running.Id);
+            using var running = Process.Start(new ProcessStartInfo(Path.Combine(waitingDir, "Lumora.Launcher.FakeUpdater.exe"))
+            {
+                WorkingDirectory = waitingDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            })!;
+            UpdateService.ApplyAndRestart(staging, install, "Lumora.Launcher.FakeUpdater.exe", running.Id);
 
             var log = Path.Combine(root, "launcher-update.log");
-            for (var i = 0; i < 100 && (!File.Exists(log) || !File.ReadAllText(log).Contains("restarted", StringComparison.OrdinalIgnoreCase)); i++)
+            string? logText = null;
+            for (var i = 0; i < 100; i++)
+            {
+                logText = await ReadLogAsync(log);
+                if (logText?.Contains("Update applied", StringComparison.OrdinalIgnoreCase) == true &&
+                    !Directory.Exists(install + ".update-backup") && !Directory.Exists(staging))
+                    break;
                 await Task.Delay(250);
+            }
 
-            Assert.True(File.Exists(log), "the updater did not write a log");
-            Assert.Contains("restarted", File.ReadAllText(log), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Update applied", logText, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("updated", File.ReadAllText(Path.Combine(install, "version.txt")));
             Assert.Equal("keep me", File.ReadAllText(Path.Combine(install, "user-file.txt")));
+            Assert.False(Directory.Exists(install + ".update-backup"));
+            Assert.False(Directory.Exists(staging));
         }
         finally
         {
             await Task.Delay(500);
-            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+            var log = Path.Combine(root, "launcher-update.log");
+            var logText = await ReadLogAsync(log, 20);
+            if (logText is not null)
+            {
+                foreach (Match match in Regex.Matches(logText, @"(?:Started updated launcher process|Previous installation restored and restarted as process) (\d+)"))
+                {
+                    if (!int.TryParse(match.Groups[1].Value, out var processId))
+                        continue;
+                    try
+                    {
+                        using var updated = Process.GetProcessById(processId);
+                        var executablePath = updated.MainModule?.FileName;
+                        if (updated.HasExited || executablePath is null ||
+                            !Path.GetFullPath(executablePath).Equals(Path.GetFullPath(Path.Combine(install, "Lumora.Launcher.FakeUpdater.exe")), StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        updated.Kill(entireProcessTree: true);
+                        await updated.WaitForExitAsync();
+                    }
+                    catch (ArgumentException) { }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+            try { Directory.Delete(root, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Windows_script_restores_previous_installation_when_updated_process_exits()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var root = Path.Combine(Path.GetTempPath(), "lumora rollback " + Guid.NewGuid().ToString("N"));
+        var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(root, "staging")).FullName;
+        var fakeLauncher = Path.Combine(AppContext.BaseDirectory, "fake-updater");
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(fakeLauncher))
+            {
+                File.Copy(file, Path.Combine(install, Path.GetFileName(file)));
+                File.Copy(file, Path.Combine(staging, Path.GetFileName(file)));
+            }
+            File.WriteAllText(Path.Combine(install, "version.txt"), "old");
+            File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
+            File.WriteAllText(Path.Combine(staging, "version.txt"), "fail");
+
+            UpdateService.ApplyAndRestart(staging, install, "Lumora.Launcher.FakeUpdater.exe", int.MaxValue);
+
+            var log = Path.Combine(root, "launcher-update.log");
+            const string restoredMessage = "Previous installation restored and restarted as process";
+            string? logText = null;
+            for (var i = 0; i < 120; i++)
+            {
+                logText = await ReadLogAsync(log);
+                if (logText?.Contains(restoredMessage, StringComparison.OrdinalIgnoreCase) == true)
+                    break;
+                await Task.Delay(250);
+            }
+
+            Assert.Contains("Update failed", logText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(restoredMessage, logText, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("old", File.ReadAllText(Path.Combine(install, "version.txt")));
+            Assert.Equal("keep me", File.ReadAllText(Path.Combine(install, "user-file.txt")));
+        }
+        finally
+        {
+            var log = Path.Combine(root, "launcher-update.log");
+            var logText = await ReadLogAsync(log, 20);
+            if (logText is not null)
+            {
+                foreach (Match match in Regex.Matches(logText, @"(?:Started updated launcher process|Previous installation restored and restarted as process) (\d+)"))
+                {
+                    if (!int.TryParse(match.Groups[1].Value, out var processId))
+                        continue;
+                    try
+                    {
+                        using var updated = Process.GetProcessById(processId);
+                        var executablePath = updated.MainModule?.FileName;
+                        if (updated.HasExited || executablePath is null ||
+                            !Path.GetFullPath(executablePath).Equals(Path.GetFullPath(Path.Combine(install, "Lumora.Launcher.FakeUpdater.exe")), StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        updated.Kill(entireProcessTree: true);
+                        await updated.WaitForExitAsync();
+                    }
+                    catch (ArgumentException) { }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+            try { Directory.Delete(root, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 }

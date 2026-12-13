@@ -185,7 +185,7 @@
                                 <mi:MaterialIcon Kind="FileDocumentOutline" Width="22" Height="22" Foreground="{DynamicResource Lumora.TextSecondary}" />
                                 <StackPanel Grid.Column="1" Spacing="3">
                                     <TextBlock Classes="h3" Text="Логи" />
-                                    <TextBlock Classes="muted" TextWrapping="Wrap" Text="Архив включает последние журналы и сведения о системе; настройки и данные аккаунта не добавляются. Учётные данные, Authorization, cookie/session, JWT, токены GitHub/OpenAI, PEM-ключи и домашний путь маскируются — просмотрите архив перед отправкой." />
+                                    <TextBlock Classes="muted" TextWrapping="Wrap" Text="Архив включает последние журналы (в том числе результат обновления лаунчера) и сведения о системе; настройки и данные аккаунта не добавляются. Учётные данные, Authorization, cookie/session, JWT, токены GitHub/OpenAI, PEM-ключи и домашний путь маскируются — просмотрите архив перед отправкой." />
                                 </StackPanel>
                                 <Button Grid.Column="2" Classes="ghost" Content="Открыть папку" Command="{Binding OpenLogsFolderCommand}" VerticalAlignment="Center" />
                                 <Button Grid.Column="3" Content="Собрать диагностику" Command="{Binding ExportLogsCommand}" VerticalAlignment="Center" />

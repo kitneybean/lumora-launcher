@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Lumora.Contracts;
 using Lumora.Launcher.Core.Api;
 using Lumora.Launcher.Core.Services;
@@ -14,6 +13,7 @@ internal sealed class BuildFileSynchronizer(
     Func<LauncherSettings> settings)
 {
     private const string MetaFolder = ".lumora";
+    private static readonly SemaphoreSlim[] CacheGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private static readonly HashSet<string> ReservedPaths = new(StringComparer.OrdinalIgnoreCase)
     {
         "saves", "screenshots", "logs", "crash-reports", "servers.dat", "launcher_profiles.json", MetaFolder,
@@ -57,7 +57,6 @@ internal sealed class BuildFileSynchronizer(
             long networkBytes = 0;
             var cachedFiles = 0;
             var cacheDir = store.Paths.FileCacheDirectory(currentSettings);
-            var cacheLocks = new ConcurrentDictionary<string, SemaphoreSlim>(StringComparer.OrdinalIgnoreCase);
             using var gate = new SemaphoreSlim(Math.Clamp(currentSettings.DownloadThreads, 1, 32));
             var bytes = new SyncProgress<long>(n =>
             {
@@ -75,11 +74,11 @@ internal sealed class BuildFileSynchronizer(
                 await gate.WaitAsync(ct);
                 try
                 {
-                    var hashGate = cacheLocks.GetOrAdd(file.Sha1, _ => new SemaphoreSlim(1, 1));
+                    var cached = CachePath(cacheDir, file.Sha1);
+                    var hashGate = CacheGate(file.Sha1);
                     await hashGate.WaitAsync(ct);
                     try
                     {
-                        var cached = CachePath(cacheDir, file.Sha1);
                         if (!File.Exists(cached) || !FileHashIndex.FileSha1(cached).Equals(file.Sha1, StringComparison.OrdinalIgnoreCase))
                         {
                             await api.DownloadAsync(file.Url, cached, session, networkProgress, ct, resumedBytes: bytes);
@@ -272,6 +271,12 @@ internal sealed class BuildFileSynchronizer(
             throw new InvalidDataException("Манифест сборки содержит некорректный SHA-1.");
         var normalized = sha1.ToLowerInvariant();
         return SafeInstancePath(cacheRoot, normalized[..2] + "/" + normalized);
+    }
+
+    private static SemaphoreSlim CacheGate(string sha1)
+    {
+        var stripe = StringComparer.OrdinalIgnoreCase.GetHashCode(sha1) & int.MaxValue;
+        return CacheGates[stripe % CacheGates.Length];
     }
 
     private static IEnumerable<string> EnumerateStrictFiles(string root, string directory)

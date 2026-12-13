@@ -173,7 +173,8 @@ public partial class SettingsViewModel : ViewModelBase
             Directory.CreateDirectory(logs);
             var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             var zip = Path.Combine(desktop, $"lumora-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
-            await DiagnosticsArchive.CreateAsync(logs, zip, UpdateService.CurrentVersion);
+            var updateLog = Path.Combine(_services.Paths.Root, "updates", "launcher-update.log");
+            await DiagnosticsArchive.CreateAsync(logs, zip, UpdateService.CurrentVersion, [updateLog]);
             _services.Toasts.Show($"Диагностика сохранена: {Path.GetFileName(zip)} на рабочем столе", ToastKind.Success,
                 "Показать", () => _services.Platform.OpenFolder(desktop));
         }

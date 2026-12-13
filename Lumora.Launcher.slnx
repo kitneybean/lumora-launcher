@@ -4,6 +4,7 @@
     <Project Path="src/Lumora.Launcher.Core/Lumora.Launcher.Core.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Lumora.Launcher.FakeUpdater/Lumora.Launcher.FakeUpdater.csproj" />
     <Project Path="tests/Lumora.Launcher.Tests/Lumora.Launcher.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
