@@ -21,6 +21,41 @@ public class UpdateServiceTests
         return null;
     }
 
+    private static void WriteUnixExecutable(string path, string body)
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Unix test executables can only run on Unix-like systems.");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "#!/bin/sh\nset -eu\n" + body + "\n");
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static async Task StopRecordedUnixLaunchersAsync(string log)
+    {
+        var logText = await ReadLogAsync(log, 20);
+        if (logText is null)
+            return;
+
+        foreach (Match match in Regex.Matches(logText, @"(?:Started updated launcher process|Previous installation restored and restarted as process) (\d+)"))
+        {
+            if (!int.TryParse(match.Groups[1].Value, out var processId))
+                continue;
+            try
+            {
+                using var process = Process.GetProcessById(processId);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
+    }
+
     private sealed class FakeGitHub(Dictionary<string, Func<HttpResponseMessage>> routes) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
@@ -195,7 +230,7 @@ public class UpdateServiceTests
                 UseShellExecute = false,
                 CreateNoWindow = true,
             })!;
-            UpdateService.ApplyAndRestart(staging, install, "Lumora.Launcher.FakeUpdater.exe", running.Id);
+            UpdateService.ApplyAndRestart(staging, install + Path.DirectorySeparatorChar, "Lumora.Launcher.FakeUpdater.exe", running.Id);
 
             var log = Path.Combine(root, "launcher-update.log");
             string? logText = null;
@@ -265,7 +300,7 @@ public class UpdateServiceTests
             File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
             File.WriteAllText(Path.Combine(staging, "version.txt"), "fail");
 
-            UpdateService.ApplyAndRestart(staging, install, "Lumora.Launcher.FakeUpdater.exe", int.MaxValue);
+            UpdateService.ApplyAndRestart(staging, install + Path.DirectorySeparatorChar, "Lumora.Launcher.FakeUpdater.exe", int.MaxValue);
 
             var log = Path.Combine(root, "launcher-update.log");
             const string restoredMessage = "Previous installation restored and restarted as process";
@@ -308,6 +343,98 @@ public class UpdateServiceTests
                     catch (System.ComponentModel.Win32Exception) { }
                 }
             }
+            try { Directory.Delete(root, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Unix_script_swaps_files_restarts_and_preserves_existing_install_files()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), "lumora unix update '" + Guid.NewGuid().ToString("N"));
+        var updates = Directory.CreateDirectory(Path.Combine(root, "updates")).FullName;
+        var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(updates, "staging")).FullName;
+        var log = Path.Combine(updates, "launcher-update.log");
+        try
+        {
+            WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nsleep 30");
+            WriteUnixExecutable(Path.Combine(staging, "Lumora"), "printf new > new-started.marker\nsleep 30");
+            File.WriteAllText(Path.Combine(install, "version.txt"), "old");
+            File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
+            File.WriteAllText(Path.Combine(staging, "version.txt"), "updated");
+
+            var script = Path.Combine(updates, "apply-update.sh");
+            File.WriteAllText(script, UpdateService.UnixScript(staging, install + Path.DirectorySeparatorChar, "Lumora", int.MaxValue));
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            using var updater = Process.Start(new ProcessStartInfo("/bin/sh", [script])
+            {
+                WorkingDirectory = updates,
+                UseShellExecute = false,
+            })!;
+            await updater.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+
+            Assert.Equal(0, updater.ExitCode);
+            Assert.Contains("Update applied and launcher restarted", await ReadLogAsync(log, 20), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("updated", File.ReadAllText(Path.Combine(install, "version.txt")));
+            Assert.Equal("keep me", File.ReadAllText(Path.Combine(install, "user-file.txt")));
+            Assert.True(File.Exists(Path.Combine(install, "new-started.marker")));
+            Assert.False(Directory.Exists(staging));
+            Assert.Empty(Directory.GetFileSystemEntries(root, "install.update-backup.*"));
+        }
+        finally
+        {
+            await StopRecordedUnixLaunchersAsync(log);
+            try { Directory.Delete(root, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Unix_script_restores_previous_installation_when_updated_process_exits()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), "lumora unix rollback '" + Guid.NewGuid().ToString("N"));
+        var updates = Directory.CreateDirectory(Path.Combine(root, "updates")).FullName;
+        var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(updates, "staging")).FullName;
+        var log = Path.Combine(updates, "launcher-update.log");
+        try
+        {
+            WriteUnixExecutable(Path.Combine(install, "Lumora"), "printf old > old-started.marker\nsleep 30");
+            WriteUnixExecutable(Path.Combine(staging, "Lumora"), "printf new > new-started.marker\nexit 1");
+            File.WriteAllText(Path.Combine(install, "version.txt"), "old");
+            File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
+            File.WriteAllText(Path.Combine(staging, "version.txt"), "failed");
+
+            var script = Path.Combine(updates, "apply-update.sh");
+            File.WriteAllText(script, UpdateService.UnixScript(staging, install + Path.DirectorySeparatorChar, "Lumora", int.MaxValue));
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            using var updater = Process.Start(new ProcessStartInfo("/bin/sh", [script])
+            {
+                WorkingDirectory = updates,
+                UseShellExecute = false,
+            })!;
+            await updater.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+
+            var logText = await ReadLogAsync(log, 20);
+            Assert.Equal(1, updater.ExitCode);
+            Assert.Contains("Update failed: updated launcher exited during startup", logText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Previous installation restored and restarted as process", logText, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("old", File.ReadAllText(Path.Combine(install, "version.txt")));
+            Assert.Equal("keep me", File.ReadAllText(Path.Combine(install, "user-file.txt")));
+            Assert.True(File.Exists(Path.Combine(install, "old-started.marker")));
+            Assert.True(Directory.Exists(staging));
+            Assert.Empty(Directory.GetFileSystemEntries(root, "install.update-backup.*"));
+        }
+        finally
+        {
+            await StopRecordedUnixLaunchersAsync(log);
             try { Directory.Delete(root, recursive: true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

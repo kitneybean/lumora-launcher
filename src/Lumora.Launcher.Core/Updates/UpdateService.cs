@@ -265,11 +265,14 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
     }
 
     /// <summary>
-    /// Starts a detached script that waits for <paramref name="processId"/> to exit, copies the staged files over
-    /// <paramref name="installDir"/> and starts <paramref name="executable"/> again. The caller must exit right after.
+    /// Starts a detached script that waits for <paramref name="processId"/> to exit, applies the staged update,
+    /// checks that <paramref name="executable"/> stays alive, and restores the previous installation if startup fails.
+    /// The caller must exit right after.
     /// </summary>
     public static void ApplyAndRestart(string staging, string installDir, string executable, int processId)
     {
+        staging = Path.GetFullPath(staging);
+        installDir = NormalizeInstallDirectory(installDir);
         var scriptDir = Path.GetDirectoryName(staging)!;
         ProcessStartInfo start;
         if (OperatingSystem.IsWindows())
@@ -356,20 +359,144 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
 
     public static string UnixScript(string staging, string installDir, string executable, int pid)
     {
-        var stagedFiles = ShellQuote(staging.TrimEnd('/') + "/.");
-        var installPath = ShellQuote(installDir);
-        var stagingPath = ShellQuote(staging);
-        var executablePath = ShellQuote(Path.Combine(installDir, executable));
-        return $"""
+        if (pid <= 0)
+            throw new ArgumentOutOfRangeException(nameof(pid));
+        if (string.IsNullOrWhiteSpace(executable) || Path.GetFileName(executable) != executable)
+            throw new ArgumentException("Executable must be a file name, not a path.", nameof(executable));
+
+        staging = Path.GetFullPath(staging);
+        installDir = NormalizeInstallDirectory(installDir);
+
+        return $$"""
             #!/bin/sh
-            # Lumora launcher update: wait for the launcher to exit, copy new files, start it again.
-            while kill -0 {pid} 2>/dev/null; do sleep 1; done
-            cp -R {stagedFiles} {installPath}/ || exit 1
-            rm -rf {stagingPath}
-            chmod +x {executablePath}
-            nohup {executablePath} >/dev/null 2>&1 &
-            rm -f "$0"
+            # Lumora launcher update: stage beside the install, swap with rollback, then validate startup.
+            set -u
+            staging={{ShellQuote(staging)}}
+            install_dir={{ShellQuote(installDir)}}
+            executable={{ShellQuote(executable)}}
+            process_id={{pid}}
+            log="$(dirname "$staging")/launcher-update.log"
+            backup="${install_dir}.update-backup.$$"
+            incoming="${install_dir}.update-new.$$"
+            failed="${install_dir}.update-failed.$$"
+
+            log_message() {
+                printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)" "$1" >> "$log"
+            }
+
+            process_is_running() {
+                process_state=$(ps -p "$1" -o stat= 2>/dev/null | tr -d ' ')
+                [ -n "$process_state" ] || return 1
+                case "$process_state" in Z*|z*) return 1 ;; esac
+                kill -0 "$1" 2>/dev/null
+            }
+
+            if ! : >> "$log"; then
+                exit 1
+            fi
+            log_message "Waiting for launcher process $process_id to exit."
+            while kill -0 "$process_id" 2>/dev/null; do sleep 1; done
+
+            if [ ! -d "$staging" ]; then
+                log_message "Update failed: staging folder is missing."
+                exit 1
+            fi
+            if [ -L "$install_dir" ]; then
+                log_message "Update failed: install folder is a symbolic link."
+                exit 1
+            fi
+            if [ -e "$backup" ] || [ -e "$incoming" ] || [ -e "$failed" ]; then
+                log_message "Update failed: temporary update path already exists."
+                exit 1
+            fi
+            if ! mkdir -p "$(dirname "$install_dir")" || ! mkdir "$incoming"; then
+                log_message "Update failed: could not create the incoming installation folder."
+                exit 1
+            fi
+            if [ -d "$install_dir" ] && ! cp -R "$install_dir"/. "$incoming"/; then
+                log_message "Update failed: could not copy the existing installation."
+                rm -rf "$incoming"
+                exit 1
+            fi
+            if ! cp -R "$staging"/. "$incoming"/; then
+                log_message "Update failed: could not copy staged files."
+                rm -rf "$incoming"
+                exit 1
+            fi
+            if [ ! -f "$incoming/$executable" ]; then
+                log_message "Update failed: updated executable is missing."
+                rm -rf "$incoming"
+                exit 1
+            fi
+            if ! chmod +x "$incoming/$executable"; then
+                log_message "Update failed: could not mark the updated executable as runnable."
+                rm -rf "$incoming"
+                exit 1
+            fi
+
+            had_install=0
+            if [ -d "$install_dir" ]; then
+                if ! mv "$install_dir" "$backup"; then
+                    log_message "Update failed: could not back up the existing installation."
+                    rm -rf "$incoming"
+                    exit 1
+                fi
+                had_install=1
+            fi
+            if ! mv "$incoming" "$install_dir"; then
+                log_message "Update failed: could not activate the staged installation."
+                if [ "$had_install" -eq 1 ]; then mv "$backup" "$install_dir" || log_message "Rollback failed: could not restore the previous installation."; fi
+                rm -rf "$incoming"
+                exit 1
+            fi
+
+            updated_executable="$install_dir/$executable"
+            (cd "$install_dir" && exec nohup "./$executable" >> "$log" 2>&1 </dev/null) &
+            updated_pid=$!
+            log_message "Started updated launcher process $updated_pid; checking startup."
+            sleep 10
+            if process_is_running "$updated_pid"; then
+                log_message "Update applied and launcher restarted."
+                rm -rf "$staging"
+                if [ "$had_install" -eq 1 ]; then rm -rf "$backup"; fi
+                rm -f "$0"
+                exit 0
+            fi
+
+            log_message "Update failed: updated launcher exited during startup."
+            if [ "$had_install" -eq 1 ]; then
+                if mv "$install_dir" "$failed" && mv "$backup" "$install_dir"; then
+                    (cd "$install_dir" && exec nohup "./$executable" >> "$log" 2>&1 </dev/null) &
+                    restored_pid=$!
+                    sleep 2
+                    if process_is_running "$restored_pid"; then
+                        log_message "Previous installation restored and restarted as process $restored_pid."
+                        rm -rf "$failed"
+                    else
+                        log_message "Previous installation restored, but restart exited during validation."
+                    fi
+                else
+                    log_message "Rollback failed; backup remains at $backup."
+                fi
+            else
+                mv "$install_dir" "$failed" || log_message "Could not move the failed installation to $failed."
+                log_message "No previous installation was available for rollback."
+            fi
+            exit 1
             """;
+    }
+
+    private static string NormalizeInstallDirectory(string installDir)
+    {
+        if (string.IsNullOrWhiteSpace(installDir))
+            throw new ArgumentException("Install directory is required.", nameof(installDir));
+
+        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDir));
+        var root = Path.GetPathRoot(fullPath);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (root is not null && fullPath.Equals(Path.TrimEndingDirectorySeparator(root), comparison))
+            throw new ArgumentException("Install directory cannot be a filesystem root.", nameof(installDir));
+        return fullPath;
     }
 
     private static string ShellQuote(string value) => "'" + value.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
