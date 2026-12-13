@@ -22,6 +22,9 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
 {
     public const string ChecksumsAsset = "checksums.txt";
     private const long MaxUpdateArchiveBytes = 1024L * 1024 * 1024;
+    private const int MaxUpdateArchiveEntries = 20_000;
+    private const long MaxUpdateEntryBytes = 1024L * 1024 * 1024;
+    private const long MaxUpdateExpandedBytes = 2L * 1024 * 1024 * 1024;
 
     /// <summary>Version of the running launcher (the entry assembly, e.g. Lumora.exe).</summary>
     public static Version CurrentVersion { get; } = ParseVersion(
@@ -150,9 +153,81 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         var staging = Path.Combine(workDir, "staging-" + release.Version);
         if (Directory.Exists(staging))
             Directory.Delete(staging, recursive: true);
-        ZipFile.ExtractToDirectory(zipPath, staging);
+        try
+        {
+            await ExtractUpdateArchiveAsync(zipPath, staging, ct);
+        }
+        catch
+        {
+            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            try { File.Delete(zipPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw;
+        }
         File.Delete(zipPath);
         return staging;
+    }
+
+    private static async Task ExtractUpdateArchiveAsync(string zipPath, string staging, CancellationToken ct)
+    {
+        using var archive = ZipFile.OpenRead(zipPath);
+        if (archive.Entries.Count > MaxUpdateArchiveEntries)
+            throw new InvalidDataException($"Архив обновления содержит более {MaxUpdateArchiveEntries} записей.");
+
+        var root = Path.GetFullPath(staging);
+        var rootPrefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var files = new HashSet<string>(pathComparison);
+        var invalidNameChars = Path.GetInvalidFileNameChars().ToHashSet();
+        long expandedBytes = 0;
+        Directory.CreateDirectory(staging);
+
+        foreach (var entry in archive.Entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (entry.FullName.Contains('\\'))
+                throw new InvalidDataException("Архив обновления содержит обратный слеш в пути файла.");
+            var isDirectory = entry.FullName.EndsWith('/');
+            var relativePath = isDirectory ? entry.FullName[..^1] : entry.FullName;
+            var segments = relativePath.Split('/');
+            if (relativePath.Length == 0 || segments.Any(segment => segment.Length == 0 || segment is "." or ".."
+                || segment.Contains(':') || segment.Any(c => char.IsControl(c) || invalidNameChars.Contains(c))))
+                throw new InvalidDataException($"Архив обновления содержит небезопасный путь: {entry.FullName}.");
+
+            var outputPath = Path.GetFullPath(Path.Combine(staging, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            if (!outputPath.StartsWith(rootPrefix, comparison))
+                throw new InvalidDataException($"Путь из архива выходит за пределы каталога обновления: {entry.FullName}.");
+            if (isDirectory)
+            {
+                Directory.CreateDirectory(outputPath);
+                continue;
+            }
+            if (!files.Add(outputPath))
+                throw new InvalidDataException($"Архив обновления содержит повторный путь: {entry.FullName}.");
+            if (entry.Length < 0 || entry.Length > MaxUpdateEntryBytes || entry.Length > MaxUpdateExpandedBytes - expandedBytes)
+                throw new InvalidDataException("Распакованный размер архива обновления превышает допустимый предел.");
+
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+            await using var source = entry.Open();
+            await using var target = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var buffer = new byte[81920];
+            long entryBytes = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer, ct)) > 0)
+            {
+                if (read > MaxUpdateEntryBytes - entryBytes || read > MaxUpdateExpandedBytes - expandedBytes)
+                    throw new InvalidDataException("Распакованный размер архива обновления превышает допустимый предел.");
+                await target.WriteAsync(buffer.AsMemory(0, read), ct);
+                entryBytes += read;
+                expandedBytes += read;
+            }
+            if (entryBytes != entry.Length)
+                throw new InvalidDataException($"Размер файла {entry.FullName} не совпадает с ZIP metadata.");
+        }
     }
 
     /// <summary>True if the launcher can replace its own files (portable install in a writable folder).</summary>
