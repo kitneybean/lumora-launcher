@@ -153,32 +153,31 @@ public class UpdateServiceTests
     public async Task Missing_repository_is_reported() =>
         await Assert.ThrowsAsync<InvalidOperationException>(() => new UpdateService(new HttpClient(), () => null).CheckAsync());
 
-    /// <summary>Runs the real update script: waits for the process, swaps files, starts the "launcher" again.</summary>
+    /// <summary>Runs the real update script from paths with spaces and checks it waits, swaps files, and logs restart.</summary>
     [Fact]
     public async Task Windows_script_swaps_files_and_restarts()
     {
         if (!OperatingSystem.IsWindows())
             return;
-        var root = Path.Combine(Path.GetTempPath(), "lumora-apply-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "lumora apply " + Guid.NewGuid().ToString("N"));
         var install = Directory.CreateDirectory(Path.Combine(root, "install")).FullName;
         var staging = Directory.CreateDirectory(Path.Combine(root, "staging")).FullName;
         try
         {
-            File.WriteAllText(Path.Combine(install, "launcher.cmd"), "@echo old");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "hostname.exe"), Path.Combine(install, "Lumora.exe"));
             File.WriteAllText(Path.Combine(install, "user-file.txt"), "keep me");
-            // The new "launcher" proves it was started by writing a marker.
-            // "exit" closes the console that "start" opens for a .cmd file (a real Lumora.exe has no console).
-            File.WriteAllText(Path.Combine(staging, "launcher.cmd"), $"@echo restarted> \"{Path.Combine(root, "marker.txt")}\"\r\n@exit\r\n");
+            File.WriteAllText(Path.Combine(staging, "version.txt"), "updated");
 
             using var running = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "ping -n 3 127.0.0.1 >nul"]) { CreateNoWindow = true })!;
-            UpdateService.ApplyAndRestart(staging, install, "launcher.cmd", running.Id);
+            UpdateService.ApplyAndRestart(staging, install, "Lumora.exe", running.Id);
 
-            var marker = Path.Combine(root, "marker.txt");
-            for (var i = 0; i < 60 && !File.Exists(marker); i++)
+            var log = Path.Combine(root, "launcher-update.log");
+            for (var i = 0; i < 100 && (!File.Exists(log) || !File.ReadAllText(log).Contains("restarted", StringComparison.OrdinalIgnoreCase)); i++)
                 await Task.Delay(250);
 
-            Assert.True(File.Exists(marker), "the updated launcher was not started");
-            Assert.Contains("restarted", File.ReadAllText(Path.Combine(install, "launcher.cmd")));
+            Assert.True(File.Exists(log), "the updater did not write a log");
+            Assert.Contains("restarted", File.ReadAllText(log), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("updated", File.ReadAllText(Path.Combine(install, "version.txt")));
             Assert.Equal("keep me", File.ReadAllText(Path.Combine(install, "user-file.txt")));
         }
         finally

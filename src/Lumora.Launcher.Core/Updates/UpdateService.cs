@@ -153,9 +153,18 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         ProcessStartInfo start;
         if (OperatingSystem.IsWindows())
         {
-            var script = Path.Combine(scriptDir, "apply-update.cmd");
-            File.WriteAllText(script, WindowsScript(staging, installDir, executable, processId), Encoding.ASCII);
-            start = new ProcessStartInfo("cmd.exe", ["/c", script]) { CreateNoWindow = true, UseShellExecute = false };
+            var script = Path.Combine(scriptDir, "apply-update.ps1");
+            File.WriteAllText(script, WindowsScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            start = new ProcessStartInfo("powershell.exe") { CreateNoWindow = true, UseShellExecute = false };
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-ExecutionPolicy");
+            start.ArgumentList.Add("Bypass");
+            start.ArgumentList.Add("-File");
+            start.ArgumentList.Add(script);
+            start.ArgumentList.Add(staging);
+            start.ArgumentList.Add(installDir);
+            start.ArgumentList.Add(executable);
+            start.ArgumentList.Add(processId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
         else
         {
@@ -168,15 +177,46 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         Process.Start(start);
     }
 
-    public static string WindowsScript(string staging, string installDir, string executable, int pid) => $"""
-        @echo off
-        rem Lumora launcher update: wait for the launcher to exit, copy new files, start it again.
-        :wait
-        tasklist /FI "PID eq {pid}" 2>nul | find " {pid} " >nul && (timeout /t 1 /nobreak >nul & goto wait)
-        robocopy "{staging}" "{installDir}" /E /MOVE /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
-        if %ERRORLEVEL% GEQ 8 exit /b 1
-        start "" "{Path.Combine(installDir, executable)}"
-        (goto) 2>nul & del "%~f0"
+    public const string WindowsScript = """
+        param([string]$Staging, [string]$InstallDir, [string]$Executable, [int]$ProcessId)
+        $ErrorActionPreference = 'Stop'
+        $log = Join-Path (Split-Path -Parent $Staging) 'launcher-update.log'
+        function Write-Log([string]$Message) {
+            Add-Content -LiteralPath $log -Value "$(Get-Date -Format o) $Message" -Encoding UTF8
+        }
+        $backup = "$InstallDir.update-backup"
+        try {
+            Write-Log "Waiting for launcher process $ProcessId to exit."
+            $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+            if ($process) { Wait-Process -Id $ProcessId }
+            if (-not (Test-Path -LiteralPath $Staging -PathType Container)) { throw "Staging folder missing: $Staging" }
+            if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+            if (Test-Path -LiteralPath $InstallDir) { Copy-Item -LiteralPath $InstallDir -Destination $backup -Recurse -Force }
+            else { New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null }
+            & robocopy $Staging $InstallDir /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "File copy failed with robocopy exit code $LASTEXITCODE" }
+            $exePath = Join-Path $InstallDir $Executable
+            if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "Updated executable missing: $exePath" }
+            Start-Process -FilePath $exePath -WorkingDirectory $InstallDir
+            Write-Log 'Update applied and launcher restarted.'
+            Remove-Item -LiteralPath $Staging -Recurse -Force
+            Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        catch {
+            Write-Log "Update failed: $_"
+            if (Test-Path -LiteralPath $backup) {
+                try {
+                    Get-ChildItem -LiteralPath $InstallDir -Force | Remove-Item -Recurse -Force
+                    Get-ChildItem -LiteralPath $backup -Force | ForEach-Object {
+                        Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force
+                    }
+                    $oldExe = Join-Path $InstallDir $Executable
+                    if (Test-Path -LiteralPath $oldExe) { Start-Process -FilePath $oldExe -WorkingDirectory $InstallDir }
+                    Write-Log 'Previous installation restored and restarted.'
+                } catch { Write-Log "Rollback failed: $_" }
+            }
+            exit 1
+        }
         """;
 
     public static string UnixScript(string staging, string installDir, string executable, int pid) => $"""
