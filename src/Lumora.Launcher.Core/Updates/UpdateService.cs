@@ -188,7 +188,10 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         try {
             Write-Log "Waiting for launcher process $ProcessId to exit."
             $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-            if ($process) { Wait-Process -Id $ProcessId }
+            # Wait on the process handle already returned by Get-Process. Wait-Process resolves
+            # the PID again and can fail if the launcher exits between lookup and wait, leaving
+            # the user with a closed launcher and no restart.
+            if ($process) { $process.WaitForExit() }
             if (-not (Test-Path -LiteralPath $Staging -PathType Container)) { throw "Staging folder missing: $Staging" }
             if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
             New-Item -ItemType Directory -Path $backup -Force | Out-Null
