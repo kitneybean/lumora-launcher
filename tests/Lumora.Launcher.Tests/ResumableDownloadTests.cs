@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using Lumora.Launcher.Core.Api;
 
 namespace Lumora.Launcher.Tests;
@@ -76,6 +78,11 @@ public sealed class ResumableDownloadTests
         public void Report(long value) => Total += value;
     }
 
+    private static Task WritePartialSourceAsync(string target, string url) => File.WriteAllTextAsync(
+        target + ".part.source",
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))),
+        Encoding.ASCII);
+
     [Fact]
     public async Task Resumes_partial_file_with_range_and_counts_only_transferred_bytes()
     {
@@ -97,6 +104,7 @@ public sealed class ResumableDownloadTests
         Directory.CreateDirectory(directory);
         var target = Path.Combine(directory, "mod.jar");
         await File.WriteAllBytesAsync(target + ".part", prefix);
+        await WritePartialSourceAsync(target, "https://files.example/mod.jar");
         var networkBytes = new ByteCounter();
         var resumedBytes = new ByteCounter();
 
@@ -131,6 +139,7 @@ public sealed class ResumableDownloadTests
         Directory.CreateDirectory(directory);
         var target = Path.Combine(directory, "mod.jar");
         await File.WriteAllBytesAsync(target + ".part", "stale prefix"u8.ToArray());
+        await WritePartialSourceAsync(target, "https://files.example/mod.jar");
         var networkBytes = new ByteCounter();
 
         try
@@ -141,6 +150,40 @@ public sealed class ResumableDownloadTests
             Assert.Equal(content, await File.ReadAllBytesAsync(target));
             Assert.Equal(content.Length, networkBytes.Total);
             Assert.False(File.Exists(target + ".part"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Discards_partial_file_when_revision_url_changes()
+    {
+        var oldUrl = "https://files.example/files/old-sha1";
+        var newUrl = "https://files.example/files/new-sha1";
+        var oldContent = "old revision partial"u8.ToArray();
+        var newContent = "complete new revision"u8.ToArray();
+        var handler = new CaptureHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(newContent),
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-range-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "same-mod-name.jar");
+        await File.WriteAllBytesAsync(target + ".part", oldContent);
+        await WritePartialSourceAsync(target, oldUrl);
+
+        try
+        {
+            await api.DownloadAsync(newUrl, target, null, null);
+
+            Assert.Null(handler.RequestedRange);
+            Assert.Equal(newContent, await File.ReadAllBytesAsync(target));
+            Assert.False(File.Exists(target + ".part"));
+            Assert.False(File.Exists(target + ".part.source"));
         }
         finally
         {
