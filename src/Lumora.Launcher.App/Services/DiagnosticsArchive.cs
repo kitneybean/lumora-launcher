@@ -66,7 +66,7 @@ internal static class DiagnosticsArchive
                 runtime = RuntimeInformation.FrameworkDescription,
                 logs = included,
                 limits = new { maxFiles = MaxFiles, maxFileBytes = MaxFileBytes, maxTotalBytes = MaxTotalBytes },
-                redaction = "Credential fields, Bearer/Basic authorization, cookies, JWTs, common GitHub/OpenAI token prefixes, PEM private keys and the current user's home path are masked. Review before sharing."
+                redaction = "Credential fields, Authorization values, cookies, JWTs, common GitHub/OpenAI token prefixes, PEM private keys and the current user's home path are masked. Review before sharing."
             };
             var manifest = archive.CreateEntry("diagnostics.json", CompressionLevel.Fastest);
             await using var manifestStream = manifest.Open();
