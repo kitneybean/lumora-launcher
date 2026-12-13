@@ -21,6 +21,7 @@ public sealed record ReleaseInfo(Version Version, string Tag, string? Notes, str
 public sealed class UpdateService(HttpClient http, Func<string?> repository)
 {
     public const string ChecksumsAsset = "checksums.txt";
+    private const long MaxUpdateArchiveBytes = 1024L * 1024 * 1024;
 
     /// <summary>Version of the running launcher (the entry assembly, e.g. Lumora.exe).</summary>
     public static Version CurrentVersion { get; } = ParseVersion(
@@ -77,6 +78,8 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         if (matchingAssets.Length != 1)
             throw new InvalidDataException($"Релиз содержит несколько архивов для платформы {rid}.");
         var asset = matchingAssets[0];
+        if (asset.Size <= 0 || asset.Size > MaxUpdateArchiveBytes)
+            throw new InvalidDataException($"Размер архива обновления выходит за допустимый предел в {MaxUpdateArchiveBytes} байт.");
 
         var checksumAssets = release.Assets.Where(a => a.Name == ChecksumsAsset).ToArray();
         if (checksumAssets.Length != 1)
@@ -95,13 +98,19 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             throw new InvalidDataException("Для архива обновления нет корректной SHA-256 контрольной суммы.");
         if (!IsSafeAssetName(release.AssetName))
             throw new InvalidDataException("Имя архива обновления содержит недопустимый путь.");
+        if (release.Size <= 0 || release.Size > MaxUpdateArchiveBytes)
+            throw new InvalidDataException($"Размер архива обновления выходит за допустимый предел в {MaxUpdateArchiveBytes} байт.");
 
         Directory.CreateDirectory(workDir);
         var zipPath = Path.Combine(workDir, release.AssetName);
-        using (var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+        try
         {
+            using var response = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? release.Size;
+            var contentLength = response.Content.Headers.ContentLength;
+            if (contentLength is { } declaredLength && declaredLength != release.Size)
+                throw new InvalidDataException("Размер скачиваемого архива не совпадает с metadata релиза.");
+            var total = contentLength ?? release.Size;
             await using var source = await response.Content.ReadAsStreamAsync(ct);
             await using var file = File.Create(zipPath);
             var buffer = new byte[81920];
@@ -109,11 +118,22 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
             int read;
             while ((read = await source.ReadAsync(buffer, ct)) > 0)
             {
+                if (read > MaxUpdateArchiveBytes - done || read > release.Size - done)
+                    throw new InvalidDataException("Скачиваемый архив превышает заявленный размер или допустимый предел.");
                 await file.WriteAsync(buffer.AsMemory(0, read), ct);
                 done += read;
                 if (total > 0)
                     progress?.Report((double)done / total);
             }
+            if (done != release.Size)
+                throw new InvalidDataException("Скачиваемый архив имеет неполный размер.");
+        }
+        catch
+        {
+            try { File.Delete(zipPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw;
         }
 
         {
