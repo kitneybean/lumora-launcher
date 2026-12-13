@@ -14,14 +14,14 @@ jobs:
     steps:
       # The launcher uses Lumora.Contracts from lumora-auth, checked out side by side
       # exactly like the local layout (Minecraft/lumora-auth + Minecraft/lumora-launcher).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: lumora-launcher
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ github.repository_owner }}/lumora-auth
           path: lumora-auth
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
       - run: dotnet build -c Release
