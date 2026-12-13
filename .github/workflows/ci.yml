@@ -27,5 +27,13 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build -c Release
         working-directory: lumora-launcher
-      - run: dotnet test --no-build -c Release --blame-hang-timeout 3m
+      - run: dotnet test --no-build -c Release --blame-hang-timeout 3m --logger "console;verbosity=detailed" --results-directory TestResults
         working-directory: lumora-launcher
+      - name: Upload test hang diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-hang-diagnostics-${{ matrix.os }}
+          path: lumora-launcher/TestResults
+          if-no-files-found: ignore
+          retention-days: 7
