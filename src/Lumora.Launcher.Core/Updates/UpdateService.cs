@@ -233,16 +233,25 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         }
         """;
 
-    public static string UnixScript(string staging, string installDir, string executable, int pid) => $"""
-        #!/bin/sh
-        # Lumora launcher update: wait for the launcher to exit, copy new files, start it again.
-        while kill -0 {pid} 2>/dev/null; do sleep 1; done
-        cp -R "{staging}/." "{installDir}/" || exit 1
-        rm -rf "{staging}"
-        chmod +x "{Path.Combine(installDir, executable)}"
-        nohup "{Path.Combine(installDir, executable)}" >/dev/null 2>&1 &
-        rm -f "$0"
-        """;
+    public static string UnixScript(string staging, string installDir, string executable, int pid)
+    {
+        var stagedFiles = ShellQuote(staging.TrimEnd('/') + "/.");
+        var installPath = ShellQuote(installDir);
+        var stagingPath = ShellQuote(staging);
+        var executablePath = ShellQuote(Path.Combine(installDir, executable));
+        return $"""
+            #!/bin/sh
+            # Lumora launcher update: wait for the launcher to exit, copy new files, start it again.
+            while kill -0 {pid} 2>/dev/null; do sleep 1; done
+            cp -R {stagedFiles} {installPath}/ || exit 1
+            rm -rf {stagingPath}
+            chmod +x {executablePath}
+            nohup {executablePath} >/dev/null 2>&1 &
+            rm -f "$0"
+            """;
+    }
+
+    private static string ShellQuote(string value) => "'" + value.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
 
     public static Version? ParseVersion(string? text)
     {
