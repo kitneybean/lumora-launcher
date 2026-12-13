@@ -265,12 +265,20 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
     }
 
     /// <summary>Parses "sha256  filename" lines (sha256sum format).</summary>
-    public static Dictionary<string, string> ParseChecksums(string text) =>
-        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(l => l.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Where(p => p.Length == 2)
-            .GroupBy(p => p[1].TrimStart('*'))
-            .ToDictionary(g => g.Key, g => g.First()[0].ToLowerInvariant());
+    public static Dictionary<string, string> ParseChecksums(string text)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var fields = line.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (fields.Length != 2)
+                continue;
+            var name = fields[1].TrimStart('*');
+            if (!result.TryAdd(name, fields[0].ToLowerInvariant()))
+                throw new InvalidDataException($"checksums.txt contains duplicate entries for {name}.");
+        }
+        return result;
+    }
 
     private static bool IsSha256(string? value) => value is { Length: 64 }
         && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
