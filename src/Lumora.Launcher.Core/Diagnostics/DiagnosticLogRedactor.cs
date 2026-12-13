@@ -33,7 +33,7 @@ internal static partial class DiagnosticLogRedactor
     [GeneratedRegex("(?im)^(\\s*(?:set-cookie|cookie)\\s*:\\s*).+$")]
     private static partial Regex CookieHeaderRegex();
 
-    [GeneratedRegex("(?is)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")]
+    [GeneratedRegex("(?is)-----BEGIN (?<keyType>(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY)-----.*?-----END \\k<keyType>-----")]
     private static partial Regex PrivateKeyRegex();
 
     [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b")]

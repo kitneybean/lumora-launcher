@@ -12,6 +12,8 @@ public sealed class DiagnosticLogRedactorTests
     [InlineData("Authorization: Bearer abcdefghijklmnop", "abcdefghijklmnop", "[REDACTED]")]
     [InlineData("Authorization: ApiKey short", "ApiKey short", "[REDACTED]")]
     [InlineData("{\"authorization\":\"Custom scheme-secret\"}", "Custom scheme-secret", "[REDACTED]")]
+    [InlineData("-----BEGIN DSA PRIVATE KEY-----\nkey-data\n-----END DSA PRIVATE KEY-----", "key-data", "[PRIVATE KEY REDACTED]")]
+    [InlineData("-----BEGIN ENCRYPTED PRIVATE KEY-----\nkey-data\n-----END ENCRYPTED PRIVATE KEY-----", "key-data", "[PRIVATE KEY REDACTED]")]
     [InlineData("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue123", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue123", "[JWT REDACTED]")]
     public void Redacts_credentials_from_common_log_formats(string line, string secret, string marker)
     {
