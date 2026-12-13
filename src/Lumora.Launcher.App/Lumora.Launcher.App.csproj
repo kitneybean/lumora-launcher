@@ -46,4 +46,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Lumora.Launcher.Core\Lumora.Launcher.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lumora.Launcher.Tests" />
+  </ItemGroup>
 </Project>

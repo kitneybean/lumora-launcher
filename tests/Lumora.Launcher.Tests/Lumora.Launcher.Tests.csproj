@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Lumora.Launcher.App\Lumora.Launcher.App.csproj" />
     <ProjectReference Include="..\..\src\Lumora.Launcher.Core\Lumora.Launcher.Core.csproj" />
     <ProjectReference Include="..\Lumora.Launcher.FakeUpdater\Lumora.Launcher.FakeUpdater.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
