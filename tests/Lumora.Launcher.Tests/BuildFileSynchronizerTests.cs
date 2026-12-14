@@ -29,6 +29,27 @@ public sealed class BuildFileSynchronizerTests : IDisposable
         }
     }
 
+    private sealed class BlockingFileHandler(string expectedHash, byte[] payload) : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _requestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _requestCount;
+
+        public Task RequestStarted => _requestStarted.Task;
+        public int RequestCount => Volatile.Read(ref _requestCount);
+        public void ReleaseResponse() => _releaseResponse.TrySetResult();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requestCount);
+            _requestStarted.TrySetResult();
+            await _releaseResponse.Task.WaitAsync(cancellationToken);
+            if (!request.RequestUri!.Segments[^1].Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+        }
+    }
+
     private readonly string _root = Directory.CreateTempSubdirectory("lumora-sync-revisions").FullName;
 
     [Fact]
@@ -90,6 +111,53 @@ public sealed class BuildFileSynchronizerTests : IDisposable
         Assert.Equal(newVersion, await System.IO.File.ReadAllBytesAsync(Path.Combine(instanceRoot, "mods", "changed.jar")));
         Assert.Equal(added, await System.IO.File.ReadAllBytesAsync(Path.Combine(instanceRoot, "mods", "added.jar")));
         Assert.False(System.IO.File.Exists(Path.Combine(instanceRoot, "mods", "removed.jar")));
+    }
+
+    [Fact]
+    public async Task Concurrent_build_syncs_download_shared_content_once()
+    {
+        var payload = Encoding.UTF8.GetBytes("content shared by two builds");
+        var hash = Sha1(payload);
+        var handler = new BlockingFileHandler(hash, payload);
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://auth.test", http);
+        var settings = new LauncherSettings { DataDirectory = _root, DownloadThreads = 2 };
+        var store = new SettingsStore(new LauncherPaths(_root));
+        var sync = new BuildFileSynchronizer(api, store, () => settings);
+        var firstBuild = Guid.NewGuid();
+        var secondBuild = Guid.NewGuid();
+        var session = new AccountSession("access", "client", Guid.NewGuid(), "Player", null, false);
+        var manifest = (Guid id) => Manifest(id, 1, [File("mods/shared.jar", payload)]);
+
+        var firstSync = sync.SyncAsync(session, manifest(firstBuild), new InstanceSettings(), null, null, CancellationToken.None);
+        await handler.RequestStarted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var secondSync = sync.SyncAsync(session, manifest(secondBuild), new InstanceSettings(), null, null, CancellationToken.None);
+        var secondRoot = store.Paths.InstanceDirectory(settings, secondBuild);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!Directory.Exists(secondRoot) && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        var secondSyncStarted = Directory.Exists(secondRoot);
+
+        try
+        {
+            // Keep the first transfer in flight while the second build reaches the shared cache.
+            await Task.Delay(50);
+        }
+        finally
+        {
+            handler.ReleaseResponse();
+        }
+
+        await Task.WhenAll(firstSync, secondSync).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(secondSyncStarted);
+        Assert.Equal(1, handler.RequestCount);
+        foreach (var buildId in new[] { firstBuild, secondBuild })
+        {
+            var path = Path.Combine(store.Paths.InstanceDirectory(settings, buildId), "mods", "shared.jar");
+            Assert.Equal(payload, await System.IO.File.ReadAllBytesAsync(path));
+        }
     }
 
     [Fact]
