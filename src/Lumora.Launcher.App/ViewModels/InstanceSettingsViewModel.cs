@@ -37,7 +37,8 @@ public partial class InstanceSettingsViewModel : ViewModelBase
         _overrideGlobal = _instance.OverrideGlobal;
 
         var effective = SettingsResolver.Resolve(services.Settings, _instance);
-        Editor = new GameSettingsEditorViewModel(services, _instance.Game, effective, card.Manifest?.RecommendedMemoryMb ?? 0, Save);
+        Editor = new GameSettingsEditorViewModel(services, _instance.Game, effective,
+            card.Manifest?.RecommendedMemoryMb ?? 0, Save, editingInstance: true);
 
         foreach (var file in card.Manifest?.Files.Where(f => f.Mode != FileInstallMode.Required) ?? [])
         {

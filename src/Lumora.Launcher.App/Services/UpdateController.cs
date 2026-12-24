@@ -121,9 +121,12 @@ public partial class UpdateController : ObservableObject
         {
             var progress = new Progress<double>(p => Progress = p * 100);
             var staging = await _updates.DownloadAsync(release, Path.Combine(_services.Paths.Root, "updates"), progress);
+            IsDownloading = false;
+            Progress = 100;
+            Status = "Запускаю помощник обновления…";
             var exe = Path.GetFileName(Environment.ProcessPath) ?? (OperatingSystem.IsWindows() ? "Lumora.exe" : "Lumora");
             _services.Store.SaveGlobal(_services.Settings);
-            UpdateService.ApplyAndRestart(staging, installDir, exe, Environment.ProcessId);
+            await UpdateService.ApplyAndRestartAsync(staging, installDir, exe, Environment.ProcessId);
             Status = "Перезапускаю лаунчер…";
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
                 desktop.Shutdown();
@@ -145,7 +148,7 @@ public partial class UpdateController : ObservableObject
     {
         if (Available is { } r)
             _services.Platform.OpenUrl(r.HtmlUrl);
-        else if (Repository is { } repo)
-            _services.Platform.OpenUrl($"https://github.com/{repo}/releases");
+        else if (UpdateService.RepositoryReleasesPage(Repository) is { } url)
+            _services.Platform.OpenUrl(url);
     }
 }

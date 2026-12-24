@@ -17,6 +17,9 @@ namespace Lumora.Launcher.App.Services.Demo;
 /// </summary>
 public sealed class DemoLumoraApi : ILumoraApi
 {
+    private static readonly Guid SurvivalServer = Guid.Parse("410f529c-e3ab-4e1a-9940-3e30fd6f7901");
+    private static readonly Guid TechServer = Guid.Parse("410f529c-e3ab-4e1a-9940-3e30fd6f7902");
+    private static readonly Guid CreativeServer = Guid.Parse("410f529c-e3ab-4e1a-9940-3e30fd6f7903");
     public static readonly Guid SurvivalBuild = Guid.Parse("6f1c0f0a-5d2e-4c55-9a59-2a8f0b3d1a01");
     public static readonly Guid TechBuild = Guid.Parse("6f1c0f0a-5d2e-4c55-9a59-2a8f0b3d1a02");
     public static readonly Guid CreativeBuild = Guid.Parse("6f1c0f0a-5d2e-4c55-9a59-2a8f0b3d1a03");
@@ -38,13 +41,13 @@ public sealed class DemoLumoraApi : ILumoraApi
         await Task.Delay(400, ct);
         return
         [
-            new(Guid.NewGuid(), "Lumora Survival", "Выживание с экономикой, приватами и ивентами по выходным.",
+            new(SurvivalServer, "Lumora Survival", "Выживание с экономикой, приватами и ивентами по выходным.",
                 "play.lumora.net", 25565, null, true, false,
                 new(SurvivalBuild, "Survival", 14, "1.21.1", LoaderType.NeoForge, "21.1.77")),
-            new(Guid.NewGuid(), "Lumora Tech", "Индустриальная сборка: Create, Mekanism, AE2 и автоматизация.",
+            new(TechServer, "Lumora Tech", "Индустриальная сборка: Create, Mekanism, AE2 и автоматизация.",
                 "tech.lumora.net", 25565, null, true, false,
                 new(TechBuild, "Tech", 3, "1.21.1", LoaderType.NeoForge, "21.1.77")),
-            new(Guid.NewGuid(), "Lumora Creative", "Творческий режим с WorldEdit для строителей.",
+            new(CreativeServer, "Lumora Creative", "Творческий режим с WorldEdit для строителей.",
                 "creative.lumora.net", 25566, null, true, false,
                 new(CreativeBuild, "Creative", 7, "1.21.1", LoaderType.Vanilla, null)),
         ];

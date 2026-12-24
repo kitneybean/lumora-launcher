@@ -12,8 +12,7 @@
           <Panel>
             <c:SpaceBackdrop Seed="21" Opacity="{DynamicResource Lumora.BackdropOpacity}"
                              IsVisible="{Binding Appearance.ShowBackground}" IsAnimated="{Binding Appearance.AnimateBackground}"
-                             Snowfall="{Binding Appearance.IsWinter}"
-                             PlanetCenter="0.92,1.0" PlanetSize="0.55" MoonCenter="0.78,0.18" />
+                             Winter="{Binding Appearance.IsWinter}" Snowfall="{Binding Appearance.IsWinter}" />
             <Border IsHitTestVisible="False" IsVisible="{Binding Appearance.ShowBackground}"
                     Background="{DynamicResource Lumora.BackdropScrimSide}" />
             <Grid RowDefinitions="*,Auto" Margin="48,72,48,36">

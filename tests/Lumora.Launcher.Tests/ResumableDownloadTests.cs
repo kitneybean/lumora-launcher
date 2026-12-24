@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using Lumora.Launcher.Core.Api;
@@ -78,10 +79,57 @@ public sealed class ResumableDownloadTests
         public void Report(long value) => Total += value;
     }
 
+    private sealed class LengthlessContent(byte[] payload) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            stream.WriteAsync(payload, 0, payload.Length);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
     private static Task WritePartialSourceAsync(string target, string url) => File.WriteAllTextAsync(
         target + ".part.source",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))),
         Encoding.ASCII);
+
+    private static async Task AssertInvalidRangeIsDiscardedAsync(ContentRangeHeaderValue contentRange)
+    {
+        const string url = "https://files.example/mod.jar";
+        var prefix = "existing prefix"u8.ToArray();
+        var handler = new CaptureHandler(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent("partial body"u8.ToArray()),
+            };
+            response.Content.Headers.ContentRange = contentRange;
+            return response;
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-range-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+        await File.WriteAllBytesAsync(target + ".part", prefix);
+        await WritePartialSourceAsync(target, url);
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadAsync(url, target, null, null));
+
+            Assert.False(File.Exists(target + ".part"));
+            Assert.False(File.Exists(target + ".part.source"));
+            Assert.False(File.Exists(target));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 
     [Fact]
     public async Task Resumes_partial_file_with_range_and_counts_only_transferred_bytes()
@@ -111,7 +159,7 @@ public sealed class ResumableDownloadTests
         try
         {
             await api.DownloadAsync("https://files.example/mod.jar", target, null, networkBytes,
-                resumedBytes: resumedBytes);
+                resumedBytes: resumedBytes, maxBytes: content.Length);
 
             Assert.Equal((long?)prefix.Length, handler.RequestedRange?.Ranges.Single().From);
             Assert.Equal(content, await File.ReadAllBytesAsync(target));
@@ -192,6 +240,38 @@ public sealed class ResumableDownloadTests
     }
 
     [Fact]
+    public async Task Discards_partial_file_when_source_fingerprint_sidecar_is_oversized()
+    {
+        const string url = "https://files.example/files/current-sha1";
+        var content = "complete current revision"u8.ToArray();
+        var handler = new CaptureHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(content),
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-range-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "same-mod-name.jar");
+        await File.WriteAllBytesAsync(target + ".part", "stale prefix"u8.ToArray());
+        await File.WriteAllTextAsync(target + ".part.source", new string('x', 1024 * 1024));
+
+        try
+        {
+            await api.DownloadAsync(url, target, null, null);
+
+            Assert.Null(handler.RequestedRange);
+            Assert.Equal(content, await File.ReadAllBytesAsync(target));
+            Assert.False(File.Exists(target + ".part"));
+            Assert.False(File.Exists(target + ".part.source"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Cancelled_download_keeps_partial_file_and_retry_resumes_from_its_offset()
     {
         var content = "mod data preserved across cancellation"u8.ToArray();
@@ -208,16 +288,154 @@ public sealed class ResumableDownloadTests
         {
             using (var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.DownloadAsync(
-                    "https://files.example/mod.jar", target, null, null, cancellation.Token));
+                    "https://files.example/mod.jar", target, null, null, cancellation.Token,
+                    maxBytes: content.Length));
 
             Assert.Equal(prefix, await File.ReadAllBytesAsync(target + ".part"));
 
             var networkBytes = new ByteCounter();
-            await api.DownloadAsync("https://files.example/mod.jar", target, null, networkBytes);
+            await api.DownloadAsync("https://files.example/mod.jar", target, null, networkBytes,
+                maxBytes: content.Length);
 
             Assert.Equal(new long?[] { null, prefix.Length }, handler.RequestedOffsets);
             Assert.Equal(content, await File.ReadAllBytesAsync(target));
             Assert.Equal(suffix.Length, networkBytes.Total);
+            Assert.False(File.Exists(target + ".part"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public Task Rejects_range_that_stops_before_end_of_source() =>
+        AssertInvalidRangeIsDiscardedAsync(new ContentRangeHeaderValue(15, 26, 100));
+
+    [Fact]
+    public Task Rejects_range_without_total_source_length() =>
+        AssertInvalidRangeIsDiscardedAsync(new ContentRangeHeaderValue(15, 26));
+
+    [Fact]
+    public async Task Enforces_manifest_size_from_content_length_before_writing()
+    {
+        var handler = new CaptureHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent("oversized"u8.ToArray()),
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-size-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadAsync(
+                "https://files.example/mod.jar", target, null, null, maxBytes: 4));
+
+            Assert.False(File.Exists(target + ".part"));
+            Assert.False(File.Exists(target + ".part.source"));
+            Assert.False(File.Exists(target));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Enforces_manifest_size_while_streaming_without_content_length()
+    {
+        var handler = new CaptureHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new LengthlessContent("oversized"u8.ToArray()),
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-size-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadAsync(
+                "https://files.example/mod.jar", target, null, null, maxBytes: 4));
+
+            Assert.False(File.Exists(target + ".part"));
+            Assert.False(File.Exists(target + ".part.source"));
+            Assert.False(File.Exists(target));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Preserves_size_limit_after_server_rejects_range_request()
+    {
+        var requestCount = 0;
+        var handler = new CaptureHandler(request =>
+        {
+            requestCount++;
+            return request.Headers.Range is not null
+                ? new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent("oversized"u8.ToArray()),
+                };
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-size-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+        await File.WriteAllBytesAsync(target + ".part", "old"u8.ToArray());
+        await WritePartialSourceAsync(target, "https://files.example/mod.jar");
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadAsync(
+                "https://files.example/mod.jar", target, null, null, maxBytes: 4));
+
+            Assert.Equal(2, requestCount);
+            Assert.False(File.Exists(target + ".part"));
+            Assert.False(File.Exists(target + ".part.source"));
+            Assert.False(File.Exists(target));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Replaces_a_symlinked_partial_file_without_writing_through_it()
+    {
+        var handler = new CaptureHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent("safe downloaded content"u8.ToArray()),
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-range-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+        var external = Path.Combine(directory, "outside.bin");
+        await File.WriteAllTextAsync(external, "must stay untouched");
+        try
+        {
+            try { File.CreateSymbolicLink(target + ".part", external); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+            {
+                return; // This host does not permit creating symbolic links for the regression case.
+            }
+
+            await api.DownloadAsync("https://files.example/mod.jar", target, null, null);
+
+            Assert.Equal("must stay untouched", await File.ReadAllTextAsync(external));
+            Assert.Equal("safe downloaded content", await File.ReadAllTextAsync(target));
             Assert.False(File.Exists(target + ".part"));
         }
         finally

@@ -133,6 +133,7 @@ public sealed class StageReporter(IProgress<InstallProgress> target)
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private long _stageStartMs;
     private double _stageFraction;
+    private readonly object _reportLock = new();
 
     public IProgress<InstallerProgressChangedEventArgs> Files { get; private set; } = null!;
     public IProgress<ByteProgress> Bytes { get; private set; } = null!;
@@ -186,14 +187,18 @@ public sealed class StageReporter(IProgress<InstallProgress> target)
 
     private void Report(double fraction, string detail, bool force)
     {
-        // File and byte events both drive the bar: never let it move backwards within a stage.
-        fraction = Math.Max(Math.Clamp(fraction, 0, 1), _stageFraction);
-        _stageFraction = fraction;
-        var now = _clock.ElapsedMilliseconds;
-        if (!force && now - Interlocked.Read(ref _lastReport) < 120)
-            return;
-        Interlocked.Exchange(ref _lastReport, now);
-        target.Report(new InstallProgress(_stage, _start + Math.Clamp(fraction, 0, 1) * _weight, detail));
+        lock (_reportLock)
+        {
+            // Downloads report from several workers; serialize stage state and UI notifications so
+            // a delayed callback cannot move progress backwards or suppress the final 100% report.
+            fraction = Math.Max(Math.Clamp(fraction, 0, 1), _stageFraction);
+            _stageFraction = fraction;
+            var now = _clock.ElapsedMilliseconds;
+            if (!force && now - _lastReport < 120)
+                return;
+            _lastReport = now;
+            target.Report(new InstallProgress(_stage, _start + fraction * _weight, detail));
+        }
     }
 }
 

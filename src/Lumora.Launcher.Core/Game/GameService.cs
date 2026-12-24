@@ -136,9 +136,9 @@ public sealed class GameService(LumoraApiClient api, SettingsStore store, Func<L
             jvm.Add(new MArgument(arg));
 
         var gameArgs = new List<MArgument>();
-        if (game.AutoConnect == true || server.AutoConnect)
-            // Same form as in servers.dat ("host" for the default port), so the game does not add a duplicate entry.
-            gameArgs.Add(new MArgument(["--quickPlayMultiplayer", server.Port == 25565 ? server.Address : $"{server.Address}:{server.Port}"]));
+        var quickPlay = QuickPlayArguments(server, game);
+        if (quickPlay.Length > 0)
+            gameArgs.Add(new MArgument(quickPlay));
 
         var option = new MLaunchOption
         {
@@ -163,6 +163,15 @@ public sealed class GameService(LumoraApiClient api, SettingsStore store, Func<L
         var process = await launcher.BuildProcessAsync(instance.InstalledVersionName, option, ct);
         log($"[Lumora] {manifest.Name} r{manifest.Revision} · {instance.InstalledVersionName} · {session.PlayerName}");
         return await GameRuntime.RunAsync(process, InstanceDir(buildId), manifest.Name, game, log, ct);
+    }
+
+    internal static string[] QuickPlayArguments(LauncherServerDto server, GameSettings game)
+    {
+        if (!(game.AutoConnect ?? server.AutoConnect))
+            return [];
+
+        // Same form as in servers.dat ("host" for the default port), so the game does not add a duplicate entry.
+        return ["--quickPlayMultiplayer", server.Port == 25565 ? server.Address : $"{server.Address}:{server.Port}"];
     }
 
     // ------------------------------------------------------------------ files
@@ -211,7 +220,7 @@ public sealed class GameService(LumoraApiClient api, SettingsStore store, Func<L
         var jar = Path.Combine(dir, $"authlib-injector-{info.Version}.jar");
         if (File.Exists(jar) && Sha256(jar) == info.Sha256.ToLowerInvariant())
             return jar;
-        await api.DownloadAsync(info.Url, jar, null, null, ct);
+        await api.DownloadAsync(info.Url, jar, null, null, ct, maxBytes: 32L * 1024 * 1024);
         if (Sha256(jar) != info.Sha256.ToLowerInvariant())
         {
             File.Delete(jar);

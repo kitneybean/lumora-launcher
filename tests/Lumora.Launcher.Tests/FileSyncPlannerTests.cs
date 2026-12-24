@@ -52,6 +52,26 @@ public class FileSyncPlannerTests
         Assert.Equal(["mods/removed.jar"], plan.Deletions);
     }
 
+    [Theory]
+    [InlineData("mods/a.jar", "MODS/A.JAR")]
+    [InlineData("mods/a.jar", "mods\\a.jar")]
+    public void Rejects_duplicate_or_cross_platform_path_aliases(string first, string second)
+    {
+        var files = new[] { File(first, "one"), File(second, "two") };
+
+        Assert.Throws<InvalidDataException>(() => FileSyncPlanner.Plan(files, Rules,
+            new Dictionary<string, bool>(), _ => null, []));
+    }
+
+    [Fact]
+    public void Rejects_file_path_that_is_parent_of_another_file()
+    {
+        var files = new[] { File("mods", "one"), File("mods/a.jar", "two") };
+
+        Assert.Throws<InvalidDataException>(() => FileSyncPlanner.Plan(files, Rules,
+            new Dictionary<string, bool>(), _ => null, []));
+    }
+
     [Fact]
     public void Strict_folder_loses_unknown_files_but_other_folders_keep_them()
     {

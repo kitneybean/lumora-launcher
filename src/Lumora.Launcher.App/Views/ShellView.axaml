@@ -33,10 +33,12 @@
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="{Binding PlayerName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                            Foreground="{DynamicResource Lumora.Text}" />
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <Ellipse Classes="status online" Width="7" Height="7" />
-                                    <TextBlock Classes="muted" Text="В сети" />
-                                </StackPanel>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6"
+                                      ToolTip.Tip="Результат последней проверки связи с Lumora, а не статус игрока в Minecraft.">
+                                    <Ellipse Classes="status" Classes.online="{Binding HasConfirmedConnection}"
+                                             Width="7" Height="7" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Classes="muted" Text="{Binding ProfileConnectionText}" TextWrapping="Wrap" />
+                                </Grid>
                             </StackPanel>
                             <Button Grid.Column="2" Classes="icon" Command="{Binding LogoutCommand}" ToolTip.Tip="Выйти из аккаунта">
                                 <mi:MaterialIcon Kind="Logout" />
@@ -72,8 +74,7 @@
         <Grid Grid.Column="1" RowDefinitions="44,*">
             <c:SpaceBackdrop Grid.RowSpan="2" Seed="7" Opacity="{DynamicResource Lumora.BackdropOpacity}"
                              IsVisible="{Binding Appearance.ShowBackground}" IsAnimated="{Binding Appearance.AnimateBackground}"
-                             Snowfall="{Binding Appearance.IsWinter}"
-                             PlanetCenter="0.8,0.82" PlanetSize="0.4" MoonCenter="0.46,0.92" />
+                             Winter="{Binding Appearance.IsWinter}" Snowfall="{Binding Appearance.IsWinter}" />
             <!-- Keeps page headers readable over the scene. -->
             <Border Grid.RowSpan="2" IsHitTestVisible="False" IsVisible="{Binding Appearance.ShowBackground}"
                     Background="{DynamicResource Lumora.BackdropScrim}" />

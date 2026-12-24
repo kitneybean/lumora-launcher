@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Lumora.Launcher.Core.Services;
+using Lumora.Shared;
 
 namespace Lumora.Launcher.Core.Api;
 
@@ -24,9 +25,15 @@ public sealed class SessionStore(string path)
                 data = ProtectedData.Unprotect(data, Entropy, DataProtectionScope.CurrentUser);
             return JsonSerializer.Deserialize<AccountSession>(Encoding.UTF8.GetString(data));
         }
-        catch (Exception e) when (e is IOException or CryptographicException or JsonException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Clear();
+            // Temporary read failure is not evidence of a corrupt session. Do not erase it.
+            return null;
+        }
+        catch (Exception e) when (e is CryptographicException or JsonException)
+        {
+            try { Clear(); }
+            catch (UnauthorizedAccessException) { }
             return null;
         }
     }
@@ -37,13 +44,7 @@ public sealed class SessionStore(string path)
         if (OperatingSystem.IsWindows())
             data = ProtectedData.Protect(data, Entropy, DataProtectionScope.CurrentUser);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        var tmp = path + ".tmp";
-        File.WriteAllBytes(tmp, []);
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.WriteAllBytes(tmp, data);
-        File.Move(tmp, path, overwrite: true);
+        PrivateStateFile.Write(path, data);
     }
 
     public void Clear()

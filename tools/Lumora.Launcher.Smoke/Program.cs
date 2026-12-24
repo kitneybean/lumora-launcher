@@ -24,7 +24,7 @@ if (args.Contains("--custom"))
     return await CustomSmoke.RunAsync(Arg("--custom"), Arg("--nick", "Smoke"), Arg("--mods", ""), dataDir, seconds, keepRunning);
 
 var server = Arg("--server");
-// --join: the build's server must have "auto-connect" on; wait until the player is in the world.
+// --join explicitly requests quick join to the selected test server.
 var join = args.Contains("--join");
 var joined = false;
 
@@ -61,6 +61,8 @@ Console.WriteLine($"[smoke] state after: {game.GetState(target.Build)}");
 
 var instance = store.LoadInstance(settings, target.Build.Id);
 var effective = SettingsResolver.Resolve(settings, instance);
+if (join)
+    effective.AutoConnect = true;
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
 var sawUser = false;
 var sawAuthlib = false;

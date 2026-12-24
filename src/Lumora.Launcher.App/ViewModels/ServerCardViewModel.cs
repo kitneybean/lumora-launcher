@@ -163,8 +163,6 @@ public partial class ServerCardViewModel : ViewModelBase
             return;
         }
 
-        OnPropertyChanged(nameof(IsOnline));
-        _statusChanged();
     }
 
     private async Task LoadManifestAsync(CancellationToken ct)
@@ -202,6 +200,13 @@ public partial class ServerCardViewModel : ViewModelBase
         catch (Exception)
         {
             Status = ServerStatus.Unknown;
+        }
+        finally
+        {
+            // Status and player totals are independent of the build manifest. Publish them as soon
+            // as the ping returns instead of waiting for a potentially slower mod catalog request.
+            OnPropertyChanged(nameof(IsOnline));
+            _statusChanged();
         }
     }
 
@@ -262,8 +267,6 @@ public partial class ServerCardViewModel : ViewModelBase
     {
         var instance = _services.Store.LoadInstance(_services.Settings, Dto.Build.Id);
         var settings = SettingsResolver.Resolve(_services.Settings, instance);
-        if (Dto.AutoConnect && settings.AutoConnect is null)
-            settings.AutoConnect = true;
 
         _cts = new CancellationTokenSource();
         IsRunning = true;

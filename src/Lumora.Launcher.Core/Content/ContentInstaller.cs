@@ -22,6 +22,7 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
     };
 
     public const string DisabledSuffix = ".disabled";
+    private const long MaxCatalogFileBytes = 2L * 1024 * 1024 * 1024;
 
     public IContentProvider Provider(ContentSource source) =>
         providers.FirstOrDefault(p => p.Source == source) ?? throw new InvalidOperationException($"Каталог {source} недоступен.");
@@ -62,9 +63,9 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
                 return;
             }
 
-            if (existing is not null)
-                Delete(instance, existing);
             var entry = await DownloadAsync(instance, k, version, meta, asDependency, ct);
+            if (existing is not null)
+                DeleteSupersededFiles(instance, existing, entry.FileName);
             instance.Content.RemoveAll(e => e.Source == source && e.ProjectId == id);
             instance.Content.Add(entry);
             added.Add(entry);
@@ -91,10 +92,13 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
         bool asDependency, CancellationToken ct)
     {
         var file = version.PrimaryFile!;
+        if (file.Size < 0 || file.Size > MaxCatalogFileBytes)
+            throw new InvalidDataException($"Размер файла каталога недопустим: {file.Size} байт.");
         var name = SafeFileName(file.FileName);
-        var folder = Path.Combine(store.GameDir(instance.Id), ContentEntry.FolderOf(kind));
-        Directory.CreateDirectory(folder);
-        await DownloadFileAsync(http, file.Url, Path.Combine(folder, name), file.Sha1, file.Sha512, ct);
+        var folder = ContentFolder(instance, kind, create: true);
+        var maxBytes = file.Size > 0 ? file.Size : MaxCatalogFileBytes;
+        await DownloadFileAsync(http, file.Url, ContentFilePath(instance, kind, name), file.Sha1, file.Sha512, ct,
+            maxBytes, expectedBytes: file.Size > 0 ? file.Size : null);
         return new ContentEntry
         {
             Kind = kind,
@@ -111,22 +115,41 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
     }
 
     /// <summary>Downloads to a temp file, checks the host and the hash, then moves into place.</summary>
-    public static async Task DownloadFileAsync(HttpClient http, string url, string target, string? sha1, string? sha512, CancellationToken ct)
+    public static async Task DownloadFileAsync(HttpClient http, string url, string target, string? sha1, string? sha512,
+        CancellationToken ct, long maxBytes = MaxCatalogFileBytes, long? expectedBytes = null)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !AllowedHosts.Contains(uri.Host))
+        if (maxBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        if (expectedBytes is { } declaredLength && (declaredLength < 0 || declaredLength > maxBytes))
+            throw new ArgumentOutOfRangeException(nameof(expectedBytes));
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps
+            || uri.Port != 443
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || !AllowedHosts.Contains(uri.Host))
             throw new InvalidDataException($"Файл с адреса {url} не скачивается: этот сайт не входит в список доверенных.");
-        var tmp = target + ".download";
+        EnsureNotReparsePoint(target);
+        var tmp = target + ".download-" + Guid.NewGuid().ToString("N");
         try
         {
             using (var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct))
             {
                 response.EnsureSuccessStatusCode();
+                var finalUri = response.RequestMessage?.RequestUri ?? uri;
+                if (finalUri.Scheme != Uri.UriSchemeHttps || finalUri.Port != 443 || !AllowedHosts.Contains(finalUri.Host)
+                    || !string.IsNullOrEmpty(finalUri.UserInfo))
+                    throw new InvalidDataException("Каталог перенаправил загрузку на недоверенный хост.");
+                if (response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes)
+                    throw new InvalidDataException($"Файл {Path.GetFileName(target)} превышает разрешённый размер {maxBytes} байт.");
                 await using var input = await response.Content.ReadAsStreamAsync(ct);
-                await using var output = File.Create(tmp);
-                await input.CopyToAsync(output, ct);
+                await using var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                await CopyLimitedAsync(input, output, maxBytes, Path.GetFileName(target), ct);
             }
+            if (expectedBytes is { } expectedLength && new FileInfo(tmp).Length != expectedLength)
+                throw new InvalidDataException($"Файл {Path.GetFileName(target)} имеет неожиданный размер.");
             if (sha512 is not null && !HashEquals(tmp, SHA512.Create(), sha512) || sha512 is null && sha1 is not null && !HashEquals(tmp, SHA1.Create(), sha1))
                 throw new InvalidDataException($"Файл {Path.GetFileName(target)} повреждён: контрольная сумма не совпала.");
+            EnsureNotReparsePoint(target);
             File.Move(tmp, target, overwrite: true);
         }
         finally
@@ -136,13 +159,27 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
         }
     }
 
+    private static async Task CopyLimitedAsync(Stream input, Stream output, long maxBytes, string fileName, CancellationToken ct)
+    {
+        var buffer = new byte[81920];
+        long copied = 0;
+        int read;
+        while ((read = await input.ReadAsync(buffer, ct)) > 0)
+        {
+            if (read > maxBytes - copied)
+                throw new InvalidDataException($"Файл {fileName} превысил разрешённый размер {maxBytes} байт.");
+            await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            copied += read;
+        }
+    }
+
     // ---------------- manage ----------------
 
     public void SetEnabled(CustomInstance instance, ContentEntry entry, bool enabled)
     {
-        var folder = Path.Combine(store.GameDir(instance.Id), ContentEntry.FolderOf(entry.Kind));
-        var on = Path.Combine(folder, entry.FileName);
+        var on = ContentFilePath(instance, entry.Kind, entry.FileName);
         var off = on + DisabledSuffix;
+        EnsureNotReparsePoint(off);
         if (enabled && File.Exists(off))
             File.Move(off, on, overwrite: true);
         else if (!enabled && File.Exists(on))
@@ -160,10 +197,28 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
 
     private void Delete(CustomInstance instance, ContentEntry entry)
     {
-        var path = Path.Combine(store.GameDir(instance.Id), ContentEntry.FolderOf(entry.Kind), entry.FileName);
+        var path = ContentFilePath(instance, entry.Kind, entry.FileName);
         foreach (var p in new[] { path, path + DisabledSuffix })
+        {
+            EnsureNotReparsePoint(p);
             if (File.Exists(p))
                 File.Delete(p);
+        }
+    }
+
+    private void DeleteSupersededFiles(CustomInstance instance, ContentEntry previous, string replacementFileName)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(previous.FileName, replacementFileName, comparison))
+        {
+            Delete(instance, previous);
+            return;
+        }
+
+        var disabled = ContentFilePath(instance, previous.Kind, previous.FileName) + DisabledSuffix;
+        EnsureNotReparsePoint(disabled);
+        if (File.Exists(disabled))
+            File.Delete(disabled);
     }
 
     /// <summary>Newest compatible versions for catalog content (Modrinth by hash; others by their own provider).</summary>
@@ -188,8 +243,7 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
         var meta = await Provider(update.Version.Source).GetProjectAsync(update.Version.ProjectId, ct);
         var wasEnabled = update.Entry.Enabled;
         var entry = await DownloadAsync(instance, update.Entry.Kind, update.Version, meta, update.Entry.IsDependency, ct);
-        if (!string.Equals(entry.FileName, update.Entry.FileName, StringComparison.Ordinal))
-            Delete(instance, update.Entry);
+        DeleteSupersededFiles(instance, update.Entry, entry.FileName);
         instance.Content.Remove(update.Entry);
         instance.Content.Add(entry);
         store.Save(instance);
@@ -203,15 +257,16 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
     /// </summary>
     public async Task<int> ScanAsync(CustomInstance instance, CancellationToken ct = default)
     {
-        var game = store.GameDir(instance.Id);
         var found = new List<ContentEntry>();
         foreach (var kind in Enum.GetValues<ContentKind>())
         {
-            var folder = Path.Combine(game, ContentEntry.FolderOf(kind));
+            var folder = ContentFolder(instance, kind);
             if (!Directory.Exists(folder))
                 continue;
             foreach (var path in Directory.EnumerateFiles(folder))
             {
+                if (IsReparsePoint(path))
+                    continue;
                 var name = Path.GetFileName(path);
                 var enabled = !name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
                 var baseName = enabled ? name : name[..^DisabledSuffix.Length];
@@ -230,7 +285,7 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
         }
         var removed = instance.Content.RemoveAll(e =>
         {
-            var path = Path.Combine(game, ContentEntry.FolderOf(e.Kind), e.FileName);
+            var path = ContentFilePath(instance, e.Kind, e.FileName);
             return !File.Exists(path) && !File.Exists(path + DisabledSuffix);
         });
 
@@ -269,10 +324,61 @@ public sealed class ContentInstaller(HttpClient http, CustomInstanceStore store,
 
     public static string SafeFileName(string name)
     {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new InvalidDataException("Недопустимое пустое имя файла.");
         var clean = Path.GetFileName(name.Replace('\\', '/'));
         if (clean.Length == 0 || clean.StartsWith('.') || clean.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             throw new InvalidDataException($"Недопустимое имя файла: {name}");
         return clean;
+    }
+
+    private string ContentFolder(CustomInstance instance, ContentKind kind, bool create = false)
+    {
+        var root = Path.GetFullPath(store.Root);
+        var folder = Path.GetFullPath(Path.Combine(store.GameDir(instance.Id), ContentEntry.FolderOf(kind)));
+        var relative = Path.GetRelativePath(root, folder);
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Папка содержимого вышла за пределы сборки.");
+        EnsureNoReparsePath(root, relative);
+        if (create)
+            Directory.CreateDirectory(folder);
+        EnsureNoReparsePath(root, relative);
+        return folder;
+    }
+
+    private string ContentFilePath(CustomInstance instance, ContentKind kind, string fileName)
+    {
+        var safeName = SafeFileName(fileName);
+        if (!string.Equals(safeName, fileName, StringComparison.Ordinal))
+            throw new InvalidDataException($"Недопустимое имя установленного файла: {fileName}");
+        var folder = ContentFolder(instance, kind);
+        var path = Path.Combine(folder, fileName);
+        EnsureNotReparsePoint(path);
+        return path;
+    }
+
+    private static void EnsureNoReparsePath(string root, string relativePath)
+    {
+        var current = root;
+        EnsureNotReparsePoint(current);
+        foreach (var segment in relativePath.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            EnsureNotReparsePoint(current);
+        }
+    }
+
+    private static void EnsureNotReparsePoint(string path)
+    {
+        if (IsReparsePoint(path))
+            throw new InvalidDataException($"Путь содержимого проходит через ссылку или junction: {path}");
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private static string Sha1Of(string path)

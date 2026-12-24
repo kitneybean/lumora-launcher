@@ -13,17 +13,27 @@ namespace Lumora.Launcher.App.ViewModels;
 
 public sealed record NavItem(string Title, MaterialIconKind Icon, ViewModelBase Page);
 
+/// <summary>Result of the last authenticated request observed by the profile header, not Minecraft presence.</summary>
+public enum ProfileConnection
+{
+    Unknown,
+    Confirmed,
+    Unconfirmed,
+}
+
 /// <summary>Main window after login: sidebar navigation and the current page.</summary>
 public partial class ShellViewModel : ViewModelBase
 {
     private readonly AppServices _services;
     private readonly Action _onLoggedOut;
 
-    public ShellViewModel(AppServices services, AccountSession session, Action onLoggedOut)
+    public ShellViewModel(AppServices services, AccountSession session, Action onLoggedOut,
+        ProfileConnection initialConnection = ProfileConnection.Unknown)
     {
         _services = services;
         _onLoggedOut = onLoggedOut;
         Session = session;
+        Connection = initialConnection;
 
         Console = new ConsoleViewModel(services);
         Servers = new ServersViewModel(services, this);
@@ -57,6 +67,18 @@ public partial class ShellViewModel : ViewModelBase
     public byte[]? SkinPng { get; private set; }
     public string PlayerName => Session.PlayerName;
     public bool IsDemo => _services.IsDemo;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ProfileConnectionText), nameof(HasConfirmedConnection))]
+    public partial ProfileConnection Connection { get; set; }
+
+    public bool HasConfirmedConnection => !IsDemo && Connection == ProfileConnection.Confirmed;
+    public string ProfileConnectionText => IsDemo ? "Локальный профиль" : Connection switch
+    {
+        ProfileConnection.Confirmed => "Связь подтверждена",
+        ProfileConnection.Unconfirmed => "Связь не подтверждена",
+        _ => "Связь не проверена",
+    };
     public Appearance Appearance => _services.Appearance;
     public string Version => typeof(ShellViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
 

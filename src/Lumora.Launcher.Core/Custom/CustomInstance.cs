@@ -111,25 +111,49 @@ public sealed class CustomInstanceStore(LauncherPaths paths, Func<LauncherSettin
     {
         if (!Directory.Exists(Root))
             return [];
+        EnsureNotReparsePoint(Root);
         var result = new List<CustomInstance>();
         foreach (var dir in Directory.EnumerateDirectories(Root))
         {
+            if (IsReparsePoint(dir))
+                continue;
             if (Load(Path.Combine(dir, FileName)) is { } instance)
                 result.Add(instance);
         }
         return result.OrderByDescending(i => i.LastPlayedAt ?? i.CreatedAt).ToList();
     }
 
-    public CustomInstance? Get(Guid id) => Load(Path.Combine(Folder(id), FileName));
+    public CustomInstance? Get(Guid id)
+    {
+        EnsureInstancePathSafe(id);
+        return Load(Path.Combine(Folder(id), FileName));
+    }
 
     public void Save(CustomInstance instance)
     {
+        if (instance.Id == Guid.Empty)
+            throw new ArgumentException("Сборка должна иметь ненулевой идентификатор.", nameof(instance));
+        Directory.CreateDirectory(Root);
+        EnsureNotReparsePoint(Root);
+        EnsureInstancePathSafe(instance.Id);
         var folder = Folder(instance.Id);
         Directory.CreateDirectory(GameDir(instance.Id));
         var file = Path.Combine(folder, FileName);
-        var tmp = file + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(instance, Json));
-        File.Move(tmp, file, overwrite: true);
+        EnsureNotReparsePoint(file);
+        var tmp = file + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream))
+                writer.Write(JsonSerializer.Serialize(instance, Json));
+            EnsureNotReparsePoint(file);
+            File.Move(tmp, file, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+                File.Delete(tmp);
+        }
     }
 
     public CustomInstance Create(string name, string minecraftVersion, GameLoader loader, string? loaderVersion)
@@ -147,9 +171,10 @@ public sealed class CustomInstanceStore(LauncherPaths paths, Func<LauncherSettin
 
     public void Delete(Guid id)
     {
+        EnsureNotReparsePoint(Root);
         var folder = Folder(id);
-        if (Directory.Exists(folder))
-            Directory.Delete(folder, recursive: true);
+        if (Directory.Exists(folder) || File.Exists(folder) || IsReparsePoint(folder))
+            DeleteDirectoryTreeNoFollow(folder);
     }
 
     /// <summary>Copies a build with all its worlds and content under a new id.</summary>
@@ -161,8 +186,18 @@ public sealed class CustomInstanceStore(LauncherPaths paths, Func<LauncherSettin
         copy.Name = CleanName(source.Name + " (копия)");
         copy.CreatedAt = DateTimeOffset.UtcNow;
         copy.LastPlayedAt = null;
-        CopyDirectory(Folder(id), Folder(copy.Id));
-        Save(copy);
+        var destination = Folder(copy.Id);
+        try
+        {
+            CopyDirectory(Folder(id), destination);
+            Save(copy);
+        }
+        catch
+        {
+            if (Directory.Exists(destination))
+                DeleteDirectoryTreeNoFollow(destination);
+            throw;
+        }
         return copy;
     }
 
@@ -178,6 +213,7 @@ public sealed class CustomInstanceStore(LauncherPaths paths, Func<LauncherSettin
     {
         try
         {
+            EnsureNotReparsePoint(file);
             return File.Exists(file) ? JsonSerializer.Deserialize<CustomInstance>(File.ReadAllText(file), Json) : null;
         }
         catch (JsonException)
@@ -188,10 +224,71 @@ public sealed class CustomInstanceStore(LauncherPaths paths, Func<LauncherSettin
 
     private static void CopyDirectory(string from, string to)
     {
+        EnsureNotReparsePoint(from);
         Directory.CreateDirectory(to);
         foreach (var file in Directory.EnumerateFiles(from))
+        {
+            EnsureNotReparsePoint(file);
             File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+        }
         foreach (var dir in Directory.EnumerateDirectories(from))
+        {
+            EnsureNotReparsePoint(dir);
             CopyDirectory(dir, Path.Combine(to, Path.GetFileName(dir)));
+        }
+    }
+
+    private void EnsureInstancePathSafe(Guid id)
+    {
+        var root = Path.GetFullPath(Root);
+        var gameDirectory = Path.GetFullPath(GameDir(id));
+        var relative = Path.GetRelativePath(root, gameDirectory);
+        if (Path.IsPathRooted(relative) || relative == ".."
+            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Путь сборки вышел за пределы каталога пользовательских сборок.");
+        EnsureNoReparsePath(root, relative);
+    }
+
+    private static void EnsureNoReparsePath(string root, string relative)
+    {
+        EnsureNotReparsePoint(root);
+        var current = root;
+        foreach (var segment in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            EnsureNotReparsePoint(current);
+        }
+    }
+
+    private static void EnsureNotReparsePoint(string path)
+    {
+        if (IsReparsePoint(path))
+            throw new InvalidDataException($"Путь пользовательской сборки проходит через ссылку или junction: {path}");
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static void DeleteDirectoryTreeNoFollow(string path)
+    {
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            if ((attributes & FileAttributes.Directory) != 0)
+                Directory.Delete(path, recursive: false);
+            else
+                File.Delete(path);
+            return;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(path))
+            File.Delete(file);
+        foreach (var directory in Directory.EnumerateDirectories(path))
+            DeleteDirectoryTreeNoFollow(directory);
+        Directory.Delete(path, recursive: false);
     }
 }

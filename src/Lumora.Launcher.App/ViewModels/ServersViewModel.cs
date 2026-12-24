@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Lumora.Launcher.App.Services;
+using Lumora.Contracts;
 
 namespace Lumora.Launcher.App.ViewModels;
 
@@ -19,6 +21,7 @@ public partial class ServersViewModel : ViewModelBase
     private CancellationTokenSource? _detailsCts;
     private Task _detailsTask = Task.CompletedTask;
     private bool _isActive;
+    private readonly Dictionary<ServerCardViewModel, LauncherServerDto> _pendingListings = [];
 
     public ServersViewModel(AppServices services, ShellViewModel shell)
     {
@@ -65,19 +68,40 @@ public partial class ServersViewModel : ViewModelBase
         _refreshCts = refreshCts;
         IsLoading = true;
         LoadError = null;
+        var catalogConfirmed = false;
         try
         {
             var list = await _services.Api.GetServersAsync(_shell.Session, refreshCts.Token);
-            // Keep cards that are installing/running so their progress is not lost.
-            var busy = Servers.Where(s => s.IsBusy).ToDictionary(s => s.Dto.Build.Id);
+            refreshCts.Token.ThrowIfCancellationRequested();
+            // The catalog requires a valid launcher session, even when there are no servers.
+            catalogConfirmed = true;
+            _shell.Connection = ProfileConnection.Confirmed;
+            // A build can be shared by several servers. Progress belongs to the server card
+            // where the player started the operation, never to another server using its build.
+            var busy = Servers.Where(s => s.IsBusy).ToDictionary(s => s.Dto.Id);
+            foreach (var pending in _pendingListings.Keys)
+                pending.PropertyChanged -= OnBusyCardChanged;
+            _pendingListings.Clear();
             Servers.Clear();
             foreach (var dto in list)
-                Servers.Add(busy.TryGetValue(dto.Build.Id, out var card) ? card : new ServerCardViewModel(_services, _shell, dto, UpdateSummary));
+            {
+                if (!busy.TryGetValue(dto.Id, out var card))
+                    card = NewCard(dto);
+                else if (card.Dto != dto)
+                {
+                    // Don't retarget an already running install or session to new metadata.
+                    // Keep only the most recent listing and apply it when the operation finishes.
+                    _pendingListings.Add(card, dto);
+                    card.PropertyChanged += OnBusyCardChanged;
+                }
+                Servers.Add(card);
+            }
             UpdateSummary();
             await StartDetailsAsync(Servers.ToArray());
         }
         catch (Lumora.Launcher.Core.Services.SessionExpiredException)
         {
+            _shell.Connection = ProfileConnection.Unconfirmed;
             _services.Toasts.Error("Сессия истекла — войдите заново");
             _shell.LogoutCommand.Execute(null);
         }
@@ -85,12 +109,15 @@ public partial class ServersViewModel : ViewModelBase
         {
             // Leaving the server page cancels the in-flight list request.
         }
-        catch (System.Net.Http.HttpRequestException)
+        catch (Exception e) when (e is System.Net.Http.HttpRequestException or OperationCanceledException)
         {
+            _shell.Connection = ProfileConnection.Unconfirmed;
             LoadError = $"Сервер {_services.Settings.AuthServerUrl} недоступен. Проверьте интернет или адрес в настройках.";
         }
         catch (Exception e)
         {
+            if (!catalogConfirmed)
+                _shell.Connection = ProfileConnection.Unconfirmed;
             LoadError = "Не удалось загрузить список серверов: " + e.Message;
         }
         finally
@@ -101,6 +128,25 @@ public partial class ServersViewModel : ViewModelBase
             IsLoading = false;
             OnPropertyChanged(nameof(IsEmpty));
         }
+    }
+
+    private ServerCardViewModel NewCard(LauncherServerDto dto) => new(_services, _shell, dto, UpdateSummary);
+
+    private void OnBusyCardChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is not ServerCardViewModel card || e.PropertyName != nameof(ServerCardViewModel.IsBusy)
+            || card.IsBusy || !_pendingListings.Remove(card, out var dto))
+            return;
+        card.PropertyChanged -= OnBusyCardChanged;
+
+        var index = Servers.IndexOf(card);
+        if (index < 0)
+            return;
+        var latest = NewCard(dto);
+        Servers[index] = latest;
+        UpdateSummary();
+        if (_isActive && _detailsCts is { } cts)
+            _ = LoadDetailsAsync([latest], cts.Token);
     }
 
     private async Task StartDetailsAsync(IReadOnlyList<ServerCardViewModel> cards)

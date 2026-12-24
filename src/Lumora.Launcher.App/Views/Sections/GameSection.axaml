@@ -29,9 +29,11 @@
                 <Grid Classes="setting" ColumnDefinitions="*,Auto" ColumnSpacing="24">
                     <StackPanel Spacing="3">
                         <TextBlock Classes="h3" Text="Сразу заходить на сервер" />
-                        <TextBlock Classes="muted" TextWrapping="Wrap" Text="После загрузки игра подключится к серверу без главного меню." />
+                        <TextBlock Classes="muted" TextWrapping="Wrap" Text="Если выбрать «Нет», игру можно открыть и подключиться вручную через меню." />
                     </StackPanel>
-                    <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoConnect}" OnContent="" OffContent="" />
+                    <ComboBox Grid.Column="1" MinWidth="230" ItemsSource="{Binding AutoConnectOptions}"
+                              SelectedItem="{Binding SelectedAutoConnect, Mode=TwoWay}" DisplayMemberBinding="{Binding Title}"
+                              AutomationProperties.Name="Сразу заходить на сервер" />
                 </Grid>
             </StackPanel>
         </Border>

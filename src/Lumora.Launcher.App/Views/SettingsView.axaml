@@ -36,7 +36,7 @@
                                 <Grid Classes="setting" ColumnDefinitions="*,Auto" ColumnSpacing="24">
                                     <StackPanel Spacing="3">
                                         <TextBlock Classes="h3" Text="Тема" />
-                                        <TextBlock Classes="muted" Text="Тёмная, светлая или зимняя палитра. Снег остаётся неподвижным." TextWrapping="Wrap" />
+                                        <TextBlock Classes="muted" Text="Тёмная, светлая или зимняя палитра и иллюстрация космоса." TextWrapping="Wrap" />
                                     </StackPanel>
                                     <ComboBox Grid.Column="1" Width="230" ItemsSource="{Binding Themes}" SelectedItem="{Binding SelectedTheme}" DisplayMemberBinding="{Binding Title}" />
                                 </Grid>
@@ -44,7 +44,7 @@
                                 <Grid Classes="setting" ColumnDefinitions="*,Auto" ColumnSpacing="24">
                                     <StackPanel Spacing="3">
                                         <TextBlock Classes="h3" Text="Космический фон" />
-                                        <TextBlock Classes="muted" Text="Пиксельная планета и звёзды за страницами." />
+                                        <TextBlock Classes="muted" Text="Космическая иллюстрация под страницами лаунчера." />
                                     </StackPanel>
                                     <ToggleSwitch Grid.Column="1" IsChecked="{Binding ShowBackground}" OnContent="" OffContent="" />
                                 </Grid>
@@ -52,7 +52,7 @@
                                 <Grid Classes="setting" ColumnDefinitions="*,Auto" ColumnSpacing="24" IsEnabled="{Binding ShowBackground}">
                                     <StackPanel Spacing="3">
                                         <TextBlock Classes="h3" Text="Анимация фона" />
-                                        <TextBlock Classes="muted" Text="Мерцание звёзд и падающие звёзды." />
+                                        <TextBlock Classes="muted" Text="Плавное движение снежинок в зимней теме." />
                                     </StackPanel>
                                     <ToggleSwitch Grid.Column="1" IsChecked="{Binding AnimateBackground}" OnContent="" OffContent="" />
                                 </Grid>

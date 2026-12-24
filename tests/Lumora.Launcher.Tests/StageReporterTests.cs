@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Collections.Concurrent;
 using Lumora.Launcher.Core.Game;
 using Lumora.Launcher.Core.Services;
 
@@ -27,5 +28,20 @@ public sealed class StageReporterTests
         Assert.Contains($"обработано {totalMb}/{totalMb} МБ", progress.Detail);
         Assert.Contains($"сеть {networkMb} МБ", progress.Detail);
         Assert.Contains("кэш 9 файлов", progress.Detail);
+    }
+
+    [Fact]
+    public void Concurrent_build_sync_progress_is_monotonic_and_finishes_at_one()
+    {
+        var reports = new ConcurrentQueue<InstallProgress>();
+        var reporter = new StageReporter(new SyncProgress<InstallProgress>(reports.Enqueue));
+        reporter.Begin("Файлы сборки", 0.70, 0.25);
+
+        Parallel.For(1, 1001, processed =>
+            reporter.ReportBuildSync(processed, 1000, processed, 0, "Загрузка"));
+
+        var fractions = reports.Select(report => report.Fraction!.Value).ToArray();
+        Assert.Equal(fractions.Order().ToArray(), fractions);
+        Assert.Equal(0.95, fractions[^1], precision: 5);
     }
 }

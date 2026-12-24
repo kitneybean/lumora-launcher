@@ -15,6 +15,10 @@ namespace Lumora.Launcher.Core.Api;
 /// </summary>
 public sealed class LumoraApiClient : ILumoraApi, IDisposable
 {
+    private const int MaxLauncherJsonBytes = 16 * 1024 * 1024;
+    private const int MaxIdentityJsonBytes = 1024 * 1024;
+    private const int MaxIdentityMetadataBytes = 2 * 1024 * 1024;
+    private const int MaxSkinBytes = 1024 * 1024;
     private readonly HttpClient _http;
     private readonly Func<string> _serverUrl;
     private readonly bool _ownsClient;
@@ -44,7 +48,7 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         return http;
     }
 
-    public string ServerUrl => _serverUrl().TrimEnd('/');
+    public string ServerUrl => Lumora.Shared.CredentialEndpoint.Parse(_serverUrl()).AbsoluteUri.TrimEnd('/');
 
     public string YggdrasilUrl => ServerUrl + "/api/yggdrasil";
 
@@ -52,14 +56,14 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
 
     public async Task<AccountSession> LoginAsync(string login, string password, CancellationToken ct = default)
     {
-        var response = await PostYggdrasilAsync("/authserver/authenticate", new
+        using var response = await PostYggdrasilAsync("/authserver/authenticate", new
         {
             username = login,
             password,
             requestUser = false,
             agent = new { name = "Minecraft", version = 1 },
         }, ct);
-        var auth = await response.Content.ReadFromJsonAsync<AuthResponse>(Json, ct) ?? throw Unexpected();
+        var auth = await ReadBoundedJsonAsync<AuthResponse>(response.Content, MaxIdentityJsonBytes, ct) ?? throw Unexpected();
         return await ToSessionAsync(auth.AccessToken, auth.ClientToken, auth.SelectedProfile, ct);
     }
 
@@ -79,14 +83,20 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         {
             throw new SessionExpiredException(e.Message);
         }
-        var auth = await response.Content.ReadFromJsonAsync<AuthResponse>(Json, ct) ?? throw Unexpected();
-        return await ToSessionAsync(auth.AccessToken, auth.ClientToken, auth.SelectedProfile, ct);
+        using (response)
+        {
+            var auth = await ReadBoundedJsonAsync<AuthResponse>(response.Content, MaxIdentityJsonBytes, ct) ?? throw Unexpected();
+            return await ToSessionAsync(auth.AccessToken, auth.ClientToken, auth.SelectedProfile, ct);
+        }
     }
 
     public async Task LogoutAsync(AccountSession session, CancellationToken ct = default)
     {
-        using var response = await _http.PostAsJsonAsync(YggdrasilUrl + "/authserver/invalidate",
-            new { accessToken = session.AccessToken, clientToken = session.ClientToken }, ct);
+        using var request = new HttpRequestMessage(HttpMethod.Post, YggdrasilUrl + "/authserver/invalidate")
+        {
+            Content = JsonContent.Create(new { accessToken = session.AccessToken, clientToken = session.ClientToken }, options: Json),
+        };
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
     }
 
     private async Task<AccountSession> ToSessionAsync(string accessToken, string clientToken, ProfileRef? profile, CancellationToken ct)
@@ -103,7 +113,15 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
     public async Task<byte[]?> GetSkinAsync(AccountSession session, CancellationToken ct = default)
     {
         var (url, _) = await GetTexturesAsync(session.ProfileId, ct);
-        return url is null ? null : await _http.GetByteArrayAsync(url, ct);
+        if (url is null)
+            return null;
+        if (!IsServerOrigin(url))
+            throw new InvalidDataException("Сервер профиля вернул недопустимый адрес текстуры.");
+        using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        if (!IsServerOrigin(response.RequestMessage?.RequestUri?.ToString() ?? url))
+            throw new InvalidDataException("Загрузка текстуры перенаправлена на другой сервер.");
+        return await ReadBoundedBytesAsync(response.Content, MaxSkinBytes, ct);
     }
 
     public async Task<AccountSession> UploadSkinAsync(AccountSession session, byte[] png, bool slim, CancellationToken ct = default)
@@ -117,7 +135,7 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         };
         using var request = new HttpRequestMessage(HttpMethod.Put, $"{YggdrasilUrl}/api/user/profile/{session.ProfileId:N}/skin") { Content = form };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         await EnsureYggdrasilSuccessAsync(response, ct);
         var (url, isSlim) = await GetTexturesAsync(session.ProfileId, ct);
         return session with { SkinUrl = url, SlimModel = isSlim };
@@ -125,10 +143,11 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
 
     private async Task<(string? Url, bool Slim)> GetTexturesAsync(Guid profileId, CancellationToken ct)
     {
-        using var response = await _http.GetAsync($"{YggdrasilUrl}/sessionserver/session/minecraft/profile/{profileId:N}", ct);
+        using var response = await _http.GetAsync($"{YggdrasilUrl}/sessionserver/session/minecraft/profile/{profileId:N}",
+            HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode != HttpStatusCode.OK)
             return (null, false);
-        var profile = await response.Content.ReadFromJsonAsync<GameProfile>(Json, ct);
+        var profile = await ReadBoundedJsonAsync<GameProfile>(response.Content, MaxIdentityMetadataBytes, ct);
         var textures = profile?.Properties.FirstOrDefault(p => p.Name == "textures")?.Value;
         if (textures is null)
             return (null, false);
@@ -148,36 +167,65 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
     public async Task<BuildManifestDto> GetManifestAsync(AccountSession session, Guid buildId, CancellationToken ct = default) =>
         await GetLauncherAsync<BuildManifestDto>(session, $"/builds/{buildId}/manifest", ct);
 
-    public async Task<AuthlibInjectorDto> GetAuthlibInjectorAsync(CancellationToken ct = default) =>
-        await _http.GetFromJsonAsync<AuthlibInjectorDto>(ServerUrl + "/api/launcher/authlib-injector", LumoraJson.Options, ct)
-        ?? throw Unexpected();
+    public async Task<AuthlibInjectorDto> GetAuthlibInjectorAsync(CancellationToken ct = default)
+    {
+        using var response = await _http.GetAsync(ServerUrl + "/api/launcher/authlib-injector", HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        return await ReadBoundedJsonAsync<AuthlibInjectorDto>(response.Content, MaxIdentityJsonBytes, ct) ?? throw Unexpected();
+    }
 
     /// <summary>Raw Yggdrasil metadata JSON (passed to authlib-injector as prefetched data).</summary>
-    public async Task<string> GetYggdrasilMetadataAsync(CancellationToken ct = default) =>
-        await _http.GetStringAsync(YggdrasilUrl + "/", ct);
+    public async Task<string> GetYggdrasilMetadataAsync(CancellationToken ct = default)
+    {
+        using var response = await _http.GetAsync(YggdrasilUrl + "/", HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        return Encoding.UTF8.GetString(await ReadBoundedBytesAsync(response.Content, MaxIdentityMetadataBytes, ct));
+    }
 
     /// <summary>Downloads a file to <paramref name="target"/>; launcher files need the access token.</summary>
     public async Task DownloadAsync(string url, string target, AccountSession? session, IProgress<long>? bytes, CancellationToken ct = default,
-        IProgress<long>? resumedBytes = null)
+        IProgress<long>? resumedBytes = null, long? maxBytes = null)
     {
+        if (maxBytes is < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
         var tmp = target + ".part";
         var sourceFile = tmp + ".source";
+        EnsureNoReparseAncestors(Path.GetDirectoryName(Path.GetFullPath(target))!);
         var sourceFingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
-        if (File.Exists(tmp) && (!File.Exists(sourceFile)
-            || !string.Equals(await File.ReadAllTextAsync(sourceFile, ct), sourceFingerprint, StringComparison.Ordinal)))
+        // Resume files live across launcher restarts, so their names are stable. Remove
+        // planted links (including dangling links, which File.Exists misses) before
+        // reading or opening either sidecar.
+        if (IsReparsePoint(tmp) || IsReparsePoint(sourceFile))
         {
-            File.Delete(tmp);
-            File.Delete(sourceFile);
+            DeletePathEntry(tmp);
+            DeletePathEntry(sourceFile);
         }
-        else if (!File.Exists(tmp) && File.Exists(sourceFile))
+        if (PathEntryExists(tmp) && !await SourceFingerprintMatchesAsync(sourceFile, sourceFingerprint, ct))
         {
-            File.Delete(sourceFile);
+            DeletePathEntry(tmp);
+            DeletePathEntry(sourceFile);
         }
-        if (!File.Exists(tmp))
-            await File.WriteAllTextAsync(sourceFile, sourceFingerprint, Encoding.ASCII, ct);
+        else if (!PathEntryExists(tmp) && PathEntryExists(sourceFile))
+        {
+            DeletePathEntry(sourceFile);
+        }
+        if (!PathEntryExists(tmp))
+        {
+            await using var sourceMetadata = new FileStream(sourceFile, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                bufferSize: 64, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await sourceMetadata.WriteAsync(Encoding.ASCII.GetBytes(sourceFingerprint), ct);
+        }
 
-        var offset = File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
+        if (IsReparsePoint(tmp))
+            throw new InvalidDataException("Файл состояния докачки является ссылкой; загрузка отменена.");
+        var offset = PathEntryExists(tmp) ? new FileInfo(tmp).Length : 0;
+        if (maxBytes is { } maxSize && offset > maxSize)
+        {
+            DeletePathEntry(tmp);
+            DeletePathEntry(sourceFile);
+            throw new InvalidDataException($"Загружаемый файл превысил разрешённый размер ({maxSize} байт).");
+        }
         using var request = CreateDownloadRequest(url, session);
         if (offset > 0)
             request.Headers.Range = new RangeHeaderValue(offset, null);
@@ -188,37 +236,77 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && offset > 0)
         {
             response.Dispose();
-            File.Delete(tmp);
-            await DownloadAsync(url, target, session, bytes, ct, resumedBytes);
+            DeletePathEntry(tmp);
+            await DownloadAsync(url, target, session, bytes, ct, resumedBytes, maxBytes);
             return;
         }
         response.EnsureSuccessStatusCode();
 
         var append = offset > 0 && response.StatusCode == HttpStatusCode.PartialContent;
-        if (response.StatusCode == HttpStatusCode.PartialContent
-            && (response.Content.Headers.ContentRange?.Unit != "bytes"
-                || response.Content.Headers.ContentRange.From != offset || offset == 0))
+        long? expectedFileBytes = response.Content.Headers.ContentLength;
+        if (response.StatusCode == HttpStatusCode.PartialContent)
         {
-            File.Delete(tmp);
-            File.Delete(sourceFile);
-            throw new InvalidDataException("Сервер вернул неверный диапазон при докачке файла.");
+            var range = response.Content.Headers.ContentRange;
+            var isCompleteRange = range is not null
+                && range.Unit == "bytes"
+                && range.From == offset
+                && offset > 0
+                && range.To is { } rangeEnd
+                && range.Length is { } totalLength
+                && rangeEnd >= offset
+                && rangeEnd == totalLength - 1
+                && (response.Content.Headers.ContentLength is not { } contentLength
+                    || contentLength == rangeEnd - offset + 1);
+            if (!isCompleteRange)
+            {
+                DeletePathEntry(tmp);
+                DeletePathEntry(sourceFile);
+                throw new InvalidDataException("Сервер вернул неполный или неверный диапазон при докачке файла.");
+            }
+            expectedFileBytes = range!.Length;
+        }
+        var expectedResponseBytes = response.Content.Headers.ContentLength;
+        var existingBytes = append ? offset : 0;
+        if (maxBytes is { } byteLimit && expectedResponseBytes is { } declaredLength
+            && declaredLength > byteLimit - existingBytes)
+        {
+            DeletePathEntry(tmp);
+            DeletePathEntry(sourceFile);
+            throw new InvalidDataException($"Скачиваемый файл больше разрешённого размера ({byteLimit} байт).");
         }
         if (append)
             resumedBytes?.Report(offset);
 
-        var expectedResponseBytes = response.Content.Headers.ContentLength;
-        var expectedFileBytes = append ? response.Content.Headers.ContentRange?.To + 1 : expectedResponseBytes;
+        long transferredBytes = 0;
+        var exceededLimit = false;
+        if (IsReparsePoint(tmp))
+            throw new InvalidDataException("Файл состояния докачки стал ссылкой во время загрузки.");
+        if (!append)
+            DeletePathEntry(tmp);
         await using (var source = await response.Content.ReadAsStreamAsync(ct))
-        await using (var file = new FileStream(tmp, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        await using (var file = new FileStream(tmp, append ? FileMode.Append : FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
             var buffer = new byte[81920];
             int read;
             while ((read = await source.ReadAsync(buffer, ct)) > 0)
             {
+                if (maxBytes is { } limit && read > limit - existingBytes - transferredBytes)
+                {
+                    exceededLimit = true;
+                    break;
+                }
                 await file.WriteAsync(buffer.AsMemory(0, read), ct);
+                transferredBytes += read;
                 bytes?.Report(read);
             }
             await file.FlushAsync(ct);
+        }
+
+        if (exceededLimit)
+        {
+            DeletePathEntry(tmp);
+            DeletePathEntry(sourceFile);
+            throw new InvalidDataException($"Скачиваемый файл превысил разрешённый размер ({maxBytes} байт).");
         }
 
         var actualFileBytes = new FileInfo(tmp).Length;
@@ -226,7 +314,77 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
             || expectedFileBytes is { } expectedTotalBytes && actualFileBytes != expectedTotalBytes)
             throw new InvalidDataException("Сервер завершил передачу файла раньше ожидаемого размера. Повторите загрузку.");
         File.Move(tmp, target, overwrite: true);
-        File.Delete(sourceFile);
+        DeletePathEntry(sourceFile);
+    }
+
+    private static async Task<bool> SourceFingerprintMatchesAsync(string path, string expected, CancellationToken ct)
+    {
+        if (expected.Length != 64)
+            return false;
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            return false;
+
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64, useAsync: true);
+        if (stream.Length != expected.Length)
+            return false;
+        var bytes = new byte[expected.Length];
+        var offset = 0;
+        while (offset < bytes.Length)
+        {
+            var read = await stream.ReadAsync(bytes.AsMemory(offset), ct);
+            if (read == 0)
+                return false;
+            offset += read;
+        }
+        if (await stream.ReadAsync(new byte[1], ct) != 0)
+            return false;
+        return string.Equals(Encoding.ASCII.GetString(bytes), expected, StringComparison.Ordinal);
+    }
+
+    private static bool PathEntryExists(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static void DeletePathEntry(string path)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
+        if ((attributes & FileAttributes.Directory) != 0)
+        {
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                Directory.Delete(path, recursive: false);
+            else
+                throw new InvalidDataException($"Файл состояния загрузки не может быть каталогом: {path}");
+        }
+        else
+            File.Delete(path);
+    }
+
+    private static void EnsureNoReparseAncestors(string path)
+    {
+        var current = new DirectoryInfo(path);
+        while (current is not null)
+        {
+            if (IsReparsePoint(current.FullName))
+                throw new InvalidDataException($"Путь загрузки проходит через ссылку или junction: {current.FullName}");
+            current = current.Parent;
+        }
     }
 
     private HttpRequestMessage CreateDownloadRequest(string url, AccountSession? session)
@@ -254,11 +412,25 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, ServerUrl + "/api/launcher" + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new SessionExpiredException("Сессия истекла. Войдите заново.");
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<T>(LumoraJson.Options, ct) ?? throw Unexpected();
+        if (response.Content.Headers.ContentLength is { } declaredLength && declaredLength > MaxLauncherJsonBytes)
+            throw new InvalidDataException($"Ответ API лаунчера превышает лимит {MaxLauncherJsonBytes} байт.");
+
+        using var content = new MemoryStream();
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+        {
+            if (read > MaxLauncherJsonBytes - content.Length)
+                throw new InvalidDataException($"Ответ API лаунчера превышает лимит {MaxLauncherJsonBytes} байт.");
+            content.Write(buffer, 0, read);
+        }
+        return JsonSerializer.Deserialize<T>(content.GetBuffer().AsSpan(0, checked((int)content.Length)), LumoraJson.Options)
+            ?? throw Unexpected();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -268,7 +440,11 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         HttpResponseMessage response;
         try
         {
-            response = await _http.PostAsJsonAsync(YggdrasilUrl + path, body, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, YggdrasilUrl + path)
+            {
+                Content = JsonContent.Create(body, options: Json),
+            };
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         }
         catch (HttpRequestException e)
         {
@@ -285,9 +461,9 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         ErrorBody? error = null;
         try
         {
-            error = await response.Content.ReadFromJsonAsync<ErrorBody>(Json, ct);
+            error = await ReadBoundedJsonAsync<ErrorBody>(response.Content, 64 * 1024, ct);
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidDataException)
         {
         }
         var message = error?.ErrorMessage switch
@@ -299,6 +475,32 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
         };
         response.Dispose();
         throw new AuthenticationFailedException(message);
+    }
+
+    internal static async Task<T?> ReadBoundedJsonAsync<T>(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        var bytes = await ReadBoundedBytesAsync(content, maxBytes, ct);
+        return JsonSerializer.Deserialize<T>(bytes, Json);
+    }
+
+    internal static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (maxBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        if (content.Headers.ContentLength is { } length && length > maxBytes)
+            throw new InvalidDataException($"Ответ сервера превышает лимит {maxBytes} байт.");
+
+        await using var input = await content.ReadAsStreamAsync(ct);
+        using var output = new MemoryStream();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await input.ReadAsync(buffer, ct)) > 0)
+        {
+            if (read > maxBytes - output.Length)
+                throw new InvalidDataException($"Ответ сервера превышает лимит {maxBytes} байт.");
+            await output.WriteAsync(buffer.AsMemory(0, read), ct);
+        }
+        return output.ToArray();
     }
 
     private static InvalidOperationException Unexpected() => new("Сервер вернул неожиданный ответ.");

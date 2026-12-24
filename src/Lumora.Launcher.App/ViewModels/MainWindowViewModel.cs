@@ -48,13 +48,15 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or AuthenticationFailedException)
         {
-            // Server unreachable: keep the saved session, the servers page shows the connection error.
-            OnLoggedIn(saved);
+            // A retained profile isn't evidence that the backend confirmed the session.
+            ShowShell(saved, ProfileConnection.Unconfirmed);
         }
     }
 
-    private void OnLoggedIn(AccountSession session) =>
-        CurrentScreen = new ShellViewModel(_services, session, OnLoggedOut);
+    private void OnLoggedIn(AccountSession session) => ShowShell(session, ProfileConnection.Confirmed);
+
+    private void ShowShell(AccountSession session, ProfileConnection connection) =>
+        CurrentScreen = new ShellViewModel(_services, session, OnLoggedOut, connection);
 
     private void OnLoggedOut()
     {

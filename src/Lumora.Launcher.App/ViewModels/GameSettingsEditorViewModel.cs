@@ -23,12 +23,19 @@ public partial class GameSettingsEditorViewModel : ViewModelBase
     private readonly Action _changed;
     private bool _loading;
 
-    public GameSettingsEditorViewModel(AppServices services, GameSettings target, GameSettings effective, int recommendedMemoryMb, Action changed)
+    public GameSettingsEditorViewModel(AppServices services, GameSettings target, GameSettings effective,
+        int recommendedMemoryMb, Action changed, bool editingInstance = false)
     {
         _services = services;
         _target = target;
         _changed = changed;
         RecommendedMemoryMb = recommendedMemoryMb;
+        AutoConnectOptions =
+        [
+            new(null, editingInstance ? "Как в настройках лаунчера" : "Как рекомендует сервер"),
+            new(true, "Да, войти сразу"),
+            new(false, "Нет, открыть меню"),
+        ];
 
         var total = (int)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 1024 / 1024);
         SystemMemoryMb = total > 0 ? total : 8192;
@@ -44,7 +51,7 @@ public partial class GameSettingsEditorViewModel : ViewModelBase
         WindowWidth = effective.WindowWidth ?? 1280;
         WindowHeight = effective.WindowHeight ?? 720;
         Fullscreen = effective.Fullscreen ?? false;
-        AutoConnect = effective.AutoConnect ?? false;
+        SelectedAutoConnect = AutoConnectOptions.First(choice => choice.Value == target.AutoConnect);
         WrapperCommand = effective.WrapperCommand ?? "";
         PreLaunchCommand = effective.PreLaunchCommand ?? "";
         PostExitCommand = effective.PostExitCommand ?? "";
@@ -171,8 +178,10 @@ public partial class GameSettingsEditorViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool Fullscreen { get; set; }
 
+    public IReadOnlyList<Choice<bool?>> AutoConnectOptions { get; }
+
     [ObservableProperty]
-    public partial bool AutoConnect { get; set; }
+    public partial Choice<bool?>? SelectedAutoConnect { get; set; }
 
     [ObservableProperty]
     public partial string WrapperCommand { get; set; }
@@ -189,6 +198,15 @@ public partial class GameSettingsEditorViewModel : ViewModelBase
         if (_loading || e.PropertyName is nameof(DetectResult) or nameof(IsDetecting) or nameof(SelectedJava)
                 or nameof(SelectedMinMemory) or nameof(MaxMemoryText) or nameof(MinMemoryText) or nameof(MemoryWarning) or nameof(HasMemoryWarning))
             return;
+        if (e.PropertyName == nameof(SelectedAutoConnect))
+        {
+            if (SelectedAutoConnect is { } choice)
+            {
+                _target.AutoConnect = choice.Value;
+                _changed();
+            }
+            return;
+        }
         if (e.PropertyName == nameof(MaxMemoryMb) && MinMemoryMb > MaxMemoryMb)
             MinMemoryMb = MaxMemoryMb;
         WriteBack();
@@ -209,7 +227,6 @@ public partial class GameSettingsEditorViewModel : ViewModelBase
         _target.WindowWidth = (int)WindowWidth;
         _target.WindowHeight = (int)WindowHeight;
         _target.Fullscreen = Fullscreen;
-        _target.AutoConnect = AutoConnect;
         _target.WrapperCommand = NullIfEmpty(WrapperCommand);
         _target.PreLaunchCommand = NullIfEmpty(PreLaunchCommand);
         _target.PostExitCommand = NullIfEmpty(PostExitCommand);

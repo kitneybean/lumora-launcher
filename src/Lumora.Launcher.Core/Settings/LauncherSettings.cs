@@ -34,7 +34,7 @@ public sealed class GameSettings
 
     public bool? Fullscreen { get; set; }
 
-    /// <summary>Join the server right after the game starts (--quickPlayMultiplayer).</summary>
+    /// <summary>Quick join override; null inherits from launcher settings or, if still unset, the selected server.</summary>
     public bool? AutoConnect { get; set; }
 
     /// <summary>Command that wraps java, e.g. "gamemoderun" or "prime-run".</summary>
@@ -71,7 +71,6 @@ public sealed class GameSettings
         WindowWidth = 1280,
         WindowHeight = 720,
         Fullscreen = false,
-        AutoConnect = false,
     };
 }
 

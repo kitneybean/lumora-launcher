@@ -109,6 +109,63 @@ public sealed class CustomInstanceStoreTests : IDisposable
         Assert.Single(store.List());
     }
 
+    [Fact]
+    public void Duplicate_refuses_to_follow_symlink_outside_instance()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // Symlink creation may require elevated privileges on Windows.
+
+        var settings = new LauncherSettings { DataDirectory = _root };
+        var store = new CustomInstanceStore(new LauncherPaths(_root), () => settings);
+        var instance = store.Create("Test", "1.21.1", GameLoader.Vanilla, null);
+        var outside = Path.Combine(_root, "outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "keep.txt"), "safe");
+        Directory.CreateSymbolicLink(Path.Combine(store.GameDir(instance.Id), "linked"), outside);
+
+        Assert.Throws<InvalidDataException>(() => store.Duplicate(instance.Id));
+        Assert.Equal("safe", File.ReadAllText(Path.Combine(outside, "keep.txt")));
+        Assert.Single(store.List());
+    }
+
+    [Fact]
+    public void Delete_removes_symlink_without_deleting_its_target()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // Symlink creation may require elevated privileges on Windows.
+
+        var settings = new LauncherSettings { DataDirectory = _root };
+        var store = new CustomInstanceStore(new LauncherPaths(_root), () => settings);
+        var instance = store.Create("Test", "1.21.1", GameLoader.Vanilla, null);
+        var outside = Path.Combine(_root, "outside");
+        Directory.CreateDirectory(outside);
+        var sentinel = Path.Combine(outside, "keep.txt");
+        File.WriteAllText(sentinel, "safe");
+        Directory.CreateSymbolicLink(Path.Combine(store.GameDir(instance.Id), "linked"), outside);
+
+        store.Delete(instance.Id);
+
+        Assert.True(File.Exists(sentinel));
+        Assert.Empty(store.List());
+    }
+
+    [Fact]
+    public void Delete_removes_a_dangling_instance_directory_symlink()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // Symlink creation may require elevated privileges on Windows.
+
+        var settings = new LauncherSettings { DataDirectory = _root };
+        var store = new CustomInstanceStore(new LauncherPaths(_root), () => settings);
+        var id = Guid.NewGuid();
+        Directory.CreateDirectory(store.Root);
+        Directory.CreateSymbolicLink(store.Folder(id), Path.Combine(_root, "missing-target"));
+
+        store.Delete(id);
+
+        Assert.Null(new DirectoryInfo(store.Folder(id)).LinkTarget);
+    }
+
     public void Dispose() => Directory.Delete(_root, true);
 }
 
