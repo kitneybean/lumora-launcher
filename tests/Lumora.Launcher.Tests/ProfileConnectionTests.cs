@@ -27,7 +27,7 @@ public sealed class ProfileConnectionTests
 
             Assert.Equal(ProfileConnection.Unconfirmed, shell.Connection);
             Assert.False(shell.HasConfirmedConnection);
-            Assert.Equal("Связь не подтверждена", shell.ProfileConnectionText);
+            Assert.Equal("Нет связи", shell.ProfileConnectionText);
             Assert.Equal(Session, store.Load());
 
             api.Catalog.SetException(new HttpRequestException("synthetic offline"));
@@ -67,7 +67,7 @@ public sealed class ProfileConnectionTests
         await login.LoginCommand.ExecuteAsync(null);
         var shell = Assert.IsType<ShellViewModel>(main.CurrentScreen);
         Assert.True(shell.HasConfirmedConnection);
-        Assert.Equal("Связь подтверждена", shell.ProfileConnectionText);
+        Assert.Equal("Связь есть", shell.ProfileConnectionText);
 
         api.Catalog.SetException(new TaskCanceledException("synthetic timeout, no navigation"));
         await shell.Servers.RefreshCommand.ExecutionTask!;
@@ -86,7 +86,7 @@ public sealed class ProfileConnectionTests
         api.Catalog.SetResult([]);
         await shell.Servers.RefreshCommand.ExecutionTask!;
         Assert.False(shell.HasConfirmedConnection);
-        Assert.Equal("Связь не проверена", shell.ProfileConnectionText);
+        Assert.Equal("Не проверена", shell.ProfileConnectionText);
         Assert.Null(shell.Servers.LoadError);
     }
 

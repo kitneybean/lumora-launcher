@@ -101,7 +101,7 @@ public partial class ServerCardViewModel : ViewModelBase
     public string StatusText => Status switch
     {
         null => "Проверка…",
-        { IsUnknown: true } => "Статус недоступен",
+        { IsUnknown: true } => "Нет ответа от сервера",
         { IsOnline: false } => "Не в сети",
         var s => $"{s.Players} / {s.MaxPlayers} · {s.PingMs} мс",
     };

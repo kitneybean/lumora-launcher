@@ -22,14 +22,30 @@ jobs:
         with:
           persist-credentials: false
           path: lumora-launcher
+      - name: Read committed Auth and SDK lock
+        id: pin
+        shell: bash
+        working-directory: lumora-launcher
+        run: |
+          python - <<'PY'
+          import json, os, re
+          with open('build/release-lock.json', encoding='utf-8') as f:
+              pin = json.load(f)
+          assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', pin['auth_repository'])
+          assert re.fullmatch(r'[0-9a-f]{40}', pin['auth_revision'])
+          assert re.fullmatch(r'10\.0\.[0-9]{3}', pin['dotnet_sdk'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write(f"auth_repository={pin['auth_repository']}\nauth_revision={pin['auth_revision']}\ndotnet_sdk={pin['dotnet_sdk']}\n")
+          PY
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          repository: ${{ github.repository_owner }}/lumora-auth
+          repository: ${{ steps.pin.outputs.auth_repository }}
+          ref: ${{ steps.pin.outputs.auth_revision }}
           path: lumora-auth
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: ${{ steps.pin.outputs.dotnet_sdk }}
       - run: dotnet build -c Release
         working-directory: lumora-launcher
       - name: Run tests with hang diagnostics
