@@ -255,12 +255,38 @@ public class UpdateServiceTests
     [Theory]
     [InlineData("v0.3.0", "0.3.0", "win-x64")]   // same version
     [InlineData("v0.3.0", "0.4.0", "win-x64")]   // older
-    [InlineData("v0.3.0", "0.2.0", "osx-arm64")] // no archive for the platform
+    [InlineData("v0.3.0", "0.2.0", "osx-arm64")] // unsupported platform
     public async Task Ignores_releases_that_do_not_apply(string tag, string current, string rid)
     {
         var (service, _) = Setup(tag);
         Assert.Null(await service.CheckAsync(Version.Parse(current), rid));
     }
+
+    [Theory]
+    [InlineData("osx-x64")]
+    [InlineData("osx-arm64")]
+    [InlineData("win-arm64")]
+    [InlineData("linux-arm64")]
+    public async Task Does_not_offer_updates_for_unsupported_platforms_even_if_archive_exists(string rid)
+    {
+        using var http = new HttpClient(new FakeGitHub([]));
+        var service = new UpdateService(http, () => "o/r");
+        var name = $"Lumora-0.3.0-{rid}.zip";
+        var release = new UpdateService.GitHubRelease("v0.3.0", "https://github.com/o/r/releases/v0.3.0", null,
+            false, false, [new UpdateService.GitHubAsset(name, $"https://github.com/o/r/releases/download/v0.3.0/{name}", 1)]);
+
+        Assert.Null(await service.CheckAsync(new Version(0, 2, 0), rid));
+        Assert.Null(await service.SelectAsync(release, new Version(0, 2, 0), rid, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("win-x64", true)]
+    [InlineData("linux-x64", true)]
+    [InlineData("osx-x64", false)]
+    [InlineData("osx-arm64", false)]
+    [InlineData(null, false)]
+    public void Supported_release_platforms_are_explicit(string? rid, bool expected) =>
+        Assert.Equal(expected, UpdateService.SupportsReleaseRid(rid));
 
     [Fact]
     public async Task Ignores_prereleases() =>

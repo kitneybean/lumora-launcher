@@ -38,11 +38,8 @@ public static class JavaLocator
                 homes.Add(Path.GetFullPath(root));
             foreach (var dir in SafeSubdirectories(root))
             {
-                var home = OperatingSystem.IsMacOS() && Directory.Exists(Path.Combine(dir, "Contents", "Home"))
-                    ? Path.Combine(dir, "Contents", "Home")
-                    : dir;
-                if (IsJavaHome(home))
-                    homes.Add(Path.GetFullPath(home));
+                if (IsJavaHome(dir))
+                    homes.Add(Path.GetFullPath(dir));
             }
         }
 
@@ -109,12 +106,7 @@ public static class JavaLocator
             }
             yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".jdks");
         }
-        else if (OperatingSystem.IsMacOS())
-        {
-            yield return "/Library/Java/JavaVirtualMachines";
-            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library/Java/JavaVirtualMachines");
-        }
-        else
+        else if (OperatingSystem.IsLinux())
         {
             yield return "/usr/lib/jvm";
             yield return "/usr/java";

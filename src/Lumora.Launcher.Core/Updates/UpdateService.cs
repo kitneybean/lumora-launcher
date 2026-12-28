@@ -38,27 +38,21 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         (Assembly.GetEntryAssembly() ?? typeof(UpdateService).Assembly).GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => a.Key == "LumoraUpdateRepo")?.Value is { Length: > 0 } repo ? repo : null;
 
-    /// <summary>win-x64, linux-x64, osx-arm64 …</summary>
-    public static string CurrentRid
-    {
-        get
-        {
-            var os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
-            var arch = RuntimeInformation.OSArchitecture switch
-            {
-                Architecture.Arm64 => "arm64",
-                Architecture.X86 => "x86",
-                _ => "x64",
-            };
-            return $"{os}-{arch}";
-        }
-    }
+    /// <summary>The supported release RID (win-x64 or linux-x64), otherwise null.</summary>
+    public static string? CurrentRid => RuntimeInformation.OSArchitecture != Architecture.X64
+        ? null
+        : OperatingSystem.IsWindows() ? "win-x64" : OperatingSystem.IsLinux() ? "linux-x64" : null;
+
+    internal static bool SupportsReleaseRid(string? rid) => rid is "win-x64" or "linux-x64";
 
     public string? Repository => repository() is { Length: > 0 } r ? r.Trim() : null;
 
     /// <summary>Latest release newer than <paramref name="current"/> with an archive for this platform, or null.</summary>
     public async Task<ReleaseInfo?> CheckAsync(Version? current = null, string? rid = null, CancellationToken ct = default)
     {
+        rid ??= CurrentRid;
+        if (!SupportsReleaseRid(rid))
+            return null;
         var repo = Repository ?? throw new InvalidOperationException("Не задан репозиторий обновлений.");
         if (!IsSafeRepository(repo))
             throw new InvalidDataException("Репозиторий обновлений должен иметь формат owner/name.");
@@ -72,12 +66,13 @@ public sealed class UpdateService(HttpClient http, Func<string?> repository)
         var metadata = await ReadBoundedBytesAsync(response, MaxReleaseMetadataBytes, ct);
         var release = JsonSerializer.Deserialize<GitHubRelease>(metadata)
             ?? throw new InvalidDataException("Пустой ответ GitHub.");
-        return await SelectAsync(release, current ?? CurrentVersion, rid ?? CurrentRid, ct);
+        return await SelectAsync(release, current ?? CurrentVersion, rid!, ct);
     }
 
     internal async Task<ReleaseInfo?> SelectAsync(GitHubRelease release, Version current, string rid, CancellationToken ct)
     {
-        if (release.Draft || release.Prerelease || ParseVersion(release.TagName) is not { } version || version <= current)
+        if (!SupportsReleaseRid(rid) || release.Draft || release.Prerelease
+            || ParseVersion(release.TagName) is not { } version || version <= current)
             return null;
         var matchingAssets = release.Assets.Where(a => IsSafeAssetName(a.Name)
             && a.Name.EndsWith($"-{rid}.zip", StringComparison.OrdinalIgnoreCase)).ToArray();

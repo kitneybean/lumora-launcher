@@ -4,7 +4,7 @@ import sys
 
 from release_artifacts import committed_inputs, digest, exact_files, verify_pe, verify_receipt, verify_sums
 
-PORTABLE = ("win-x64", "linux-x64", "osx-x64", "osx-arm64")
+PORTABLE = ("win-x64", "linux-x64")
 ARCHIVE_RECEIPT = "release-revisions.json"
 INSTALLER_RECEIPT = "release-revisions-windows-installer.json"
 
