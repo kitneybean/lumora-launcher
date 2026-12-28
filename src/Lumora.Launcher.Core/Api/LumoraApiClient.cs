@@ -15,6 +15,7 @@ namespace Lumora.Launcher.Core.Api;
 /// </summary>
 public sealed class LumoraApiClient : ILumoraApi, IDisposable
 {
+    private static readonly TimeSpan[] TransportRetryDelays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(750)];
     private const int MaxLauncherJsonBytes = 16 * 1024 * 1024;
     private const int MaxIdentityJsonBytes = 1024 * 1024;
     private const int MaxIdentityMetadataBytes = 2 * 1024 * 1024;
@@ -117,7 +118,7 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
             return null;
         if (!IsServerOrigin(url))
             throw new InvalidDataException("Сервер профиля вернул недопустимый адрес текстуры.");
-        using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendGetWithRetryAsync(() => new HttpRequestMessage(HttpMethod.Get, url), ct);
         response.EnsureSuccessStatusCode();
         if (!IsServerOrigin(response.RequestMessage?.RequestUri?.ToString() ?? url))
             throw new InvalidDataException("Загрузка текстуры перенаправлена на другой сервер.");
@@ -143,8 +144,8 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
 
     private async Task<(string? Url, bool Slim)> GetTexturesAsync(Guid profileId, CancellationToken ct)
     {
-        using var response = await _http.GetAsync($"{YggdrasilUrl}/sessionserver/session/minecraft/profile/{profileId:N}",
-            HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendGetWithRetryAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, $"{YggdrasilUrl}/sessionserver/session/minecraft/profile/{profileId:N}"), ct);
         if (response.StatusCode != HttpStatusCode.OK)
             return (null, false);
         var profile = await ReadBoundedJsonAsync<GameProfile>(response.Content, MaxIdentityMetadataBytes, ct);
@@ -169,7 +170,8 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
 
     public async Task<AuthlibInjectorDto> GetAuthlibInjectorAsync(CancellationToken ct = default)
     {
-        using var response = await _http.GetAsync(ServerUrl + "/api/launcher/authlib-injector", HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendGetWithRetryAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, ServerUrl + "/api/launcher/authlib-injector"), ct);
         response.EnsureSuccessStatusCode();
         return await ReadBoundedJsonAsync<AuthlibInjectorDto>(response.Content, MaxIdentityJsonBytes, ct) ?? throw Unexpected();
     }
@@ -177,7 +179,7 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
     /// <summary>Raw Yggdrasil metadata JSON (passed to authlib-injector as prefetched data).</summary>
     public async Task<string> GetYggdrasilMetadataAsync(CancellationToken ct = default)
     {
-        using var response = await _http.GetAsync(YggdrasilUrl + "/", HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendGetWithRetryAsync(() => new HttpRequestMessage(HttpMethod.Get, YggdrasilUrl + "/"), ct);
         response.EnsureSuccessStatusCode();
         return Encoding.UTF8.GetString(await ReadBoundedBytesAsync(response.Content, MaxIdentityMetadataBytes, ct));
     }
@@ -226,11 +228,13 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
             DeletePathEntry(sourceFile);
             throw new InvalidDataException($"Загружаемый файл превысил разрешённый размер ({maxSize} байт).");
         }
-        using var request = CreateDownloadRequest(url, session);
-        if (offset > 0)
-            request.Headers.Range = new RangeHeaderValue(offset, null);
-
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendGetWithRetryAsync(() =>
+        {
+            var request = CreateDownloadRequest(url, session);
+            if (offset > 0)
+                request.Headers.Range = new RangeHeaderValue(offset, null);
+            return request;
+        }, ct);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new SessionExpiredException("Сессия истекла. Войдите заново.");
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && offset > 0)
@@ -408,11 +412,31 @@ public sealed class LumoraApiClient : ILumoraApi, IDisposable
             && server.Port == target.Port;
     }
 
+    private async Task<HttpResponseMessage> SendGetWithRetryAsync(Func<HttpRequestMessage> createRequest, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var request = createRequest();
+            try
+            {
+                return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            }
+            catch (HttpRequestException e) when (e.StatusCode is null && attempt < TransportRetryDelays.Length)
+            {
+                await Task.Delay(TransportRetryDelays[attempt], ct);
+            }
+        }
+    }
+
     private async Task<T> GetLauncherAsync<T>(AccountSession session, string path, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, ServerUrl + "/api/launcher" + path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendGetWithRetryAsync(() =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, ServerUrl + "/api/launcher" + path);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+            return request;
+        }, ct);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new SessionExpiredException("Сессия истекла. Войдите заново.");
         response.EnsureSuccessStatusCode();

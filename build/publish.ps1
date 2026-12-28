@@ -6,6 +6,11 @@ param(
     [string[]]$Rids = @("win-x64")
 )
 $ErrorActionPreference = "Stop"
+foreach ($rid in $Rids) {
+    if ($rid -cnotin @("win-x64", "linux-x64")) {
+        throw "Unsupported release RID: $rid"
+    }
+}
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root "artifacts"
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }

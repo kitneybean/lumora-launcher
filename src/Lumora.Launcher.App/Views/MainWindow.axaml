@@ -6,7 +6,7 @@
         x:Class="Lumora.Launcher.App.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Icon="/Assets/lumora.ico"
-        Title="Lumora"
+        Title=""
         Width="1180" Height="740" MinWidth="960" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource Lumora.Bg}"

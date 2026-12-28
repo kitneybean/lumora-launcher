@@ -121,8 +121,8 @@ public sealed class DiagnosticsArchiveTests
             var logEntries = archive.Entries.Where(entry => entry.FullName.StartsWith("logs/", StringComparison.Ordinal)).ToArray();
             Assert.InRange(logEntries.Length, 1, 10);
             Assert.All(logEntries, entry => Assert.True(entry.Length <= maxFileBytes));
-            Assert.Single(logEntries.Where(entry => entry.FullName == "logs/launcher-update.log"));
-            Assert.Single(archive.Entries.Where(entry => entry.FullName == "updates/launcher-update.log"));
+            Assert.Single(logEntries, entry => entry.FullName == "logs/launcher-update.log");
+            Assert.Single(archive.Entries, entry => entry.FullName == "updates/launcher-update.log");
             Assert.Equal(archive.Entries.Count, archive.Entries.Select(entry => entry.FullName).Distinct(StringComparer.Ordinal).Count());
             Assert.True(logEntries.Sum(entry => entry.Length) <= maxTotalBytes);
         }

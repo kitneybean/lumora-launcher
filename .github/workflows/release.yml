@@ -42,7 +42,7 @@ jobs:
         env:
           VERSION: ${{ steps.pin.outputs.version }}
         run: |
-          bash build/publish.sh "$VERSION" "$GITHUB_REPOSITORY" win-x64 linux-x64 osx-x64 osx-arm64
+          bash build/publish.sh "$VERSION" "$GITHUB_REPOSITORY" win-x64 linux-x64
           cp "$RUNNER_TEMP/release-revisions.json" artifacts/
       - uses: actions/upload-artifact@v4
         with:

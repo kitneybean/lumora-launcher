@@ -97,6 +97,22 @@ public sealed class ServerCardIdentityTests
         Assert.Equal(first.Select(s => s.Id), second.Select(s => s.Id));
     }
 
+    [Fact]
+    public async Task Server_card_distinguishes_ping_failure_from_offline_and_online()
+    {
+        var api = new LocalApi([Server("Status", "status.invalid")]);
+        var vm = MakeServers(api);
+        await vm.RefreshCommand.ExecuteAsync(null);
+        var card = Assert.Single(vm.Servers);
+
+        card.Status = ServerStatus.Unknown;
+        Assert.Equal("Нет ответа от сервера", card.StatusText);
+        card.Status = ServerStatus.Offline;
+        Assert.Equal("Не в сети", card.StatusText);
+        card.Status = new ServerStatus(true, 2, 20, 45, null);
+        Assert.Equal("2 / 20 · 45 мс", card.StatusText);
+    }
+
     private static ServersViewModel MakeServers(LocalApi api)
     {
         // In-memory API/status/game; settings directory is unique and never created.

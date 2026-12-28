@@ -73,6 +73,19 @@ public sealed class ResumableDownloadTests
         }
     }
 
+    private sealed class TransportFailureHandler(int failures, Func<HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public int Attempts { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Attempts++;
+            return Attempts <= failures
+                ? Task.FromException<HttpResponseMessage>(new HttpRequestException("synthetic TLS handshake failure"))
+                : Task.FromResult(respond());
+        }
+    }
+
     private sealed class ByteCounter : IProgress<long>
     {
         public long Total { get; private set; }
@@ -124,6 +137,58 @@ public sealed class ResumableDownloadTests
             Assert.False(File.Exists(target + ".part"));
             Assert.False(File.Exists(target + ".part.source"));
             Assert.False(File.Exists(target));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Retries_a_transient_tls_transport_failure_without_weakening_certificate_validation()
+    {
+        var content = "verified download after a transient TLS failure"u8.ToArray();
+        var handler = new TransportFailureHandler(1, () => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(content),
+        });
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-tls-retry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+
+        try
+        {
+            await api.DownloadAsync("https://files.example/mod.jar", target, null, null);
+
+            Assert.Equal(2, handler.Attempts);
+            Assert.Equal(content, await File.ReadAllBytesAsync(target));
+            Assert.False(File.Exists(target + ".part"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Keeps_failing_tls_requests_fatal_after_bounded_retries()
+    {
+        var handler = new TransportFailureHandler(3, () => throw new InvalidOperationException("response should not be requested"));
+        using var http = new HttpClient(handler);
+        using var api = new LumoraApiClient(() => "https://lumora.example", http);
+        var directory = Path.Combine(Path.GetTempPath(), "lumora-tls-retry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "mod.jar");
+
+        try
+        {
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => api.DownloadAsync(
+                "https://files.example/mod.jar", target, null, null));
+
+            Assert.Equal("synthetic TLS handshake failure", error.Message);
+            Assert.Equal(3, handler.Attempts);
         }
         finally
         {

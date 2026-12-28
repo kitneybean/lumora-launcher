@@ -75,9 +75,9 @@ public partial class ShellViewModel : ViewModelBase
     public bool HasConfirmedConnection => !IsDemo && Connection == ProfileConnection.Confirmed;
     public string ProfileConnectionText => IsDemo ? "Локальный профиль" : Connection switch
     {
-        ProfileConnection.Confirmed => "Связь подтверждена",
-        ProfileConnection.Unconfirmed => "Связь не подтверждена",
-        _ => "Связь не проверена",
+        ProfileConnection.Confirmed => "Связь есть",
+        ProfileConnection.Unconfirmed => "Нет связи",
+        _ => "Не проверена",
     };
     public Appearance Appearance => _services.Appearance;
     public string Version => typeof(ShellViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";

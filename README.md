@@ -1,6 +1,6 @@
 # lumora-launcher
 
-Лаунчер Minecraft **Lumora** на Avalonia (Windows / Linux / macOS).
+Лаунчер Minecraft **Lumora** на Avalonia (Windows / Linux, x64). Начиная с 0.2.3 выпуск и поддержка macOS прекращены.
 
 - Вход через аккаунт Lumora Auth.
 - Сам ставит нужную версию Minecraft, Java и лоадер (NeoForge) для сборки сервера.
@@ -95,8 +95,7 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Workflow `.github/workflows/release.yml` прогоняет тесты, собирает лаунчер для `win-x64`, `linux-x64`, `osx-x64`,
-`osx-arm64` (один файл, .NET внутри, установка не нужна) и публикует релиз с архивами
+Workflow `.github/workflows/release.yml` прогоняет тесты, собирает лаунчер для `win-x64` и `linux-x64` (один файл, .NET внутри, установка не нужна) и публикует релиз с архивами
 `Lumora-<версия>-<платформа>.zip` и `checksums.txt` (SHA-256). Нужен доступ к репозиторию `lumora-auth` рядом:
 по умолчанию `<владелец>/lumora-auth`, иначе переменная `LUMORA_AUTH_REPO`, для приватного — секрет `LUMORA_AUTH_TOKEN`.
 
@@ -112,5 +111,5 @@ Workflow `.github/workflows/release.yml` прогоняет тесты, соби
 «Настройки → Лаунчер». Если папка лаунчера защищена от записи, откроется страница релиза.
 
 Локальная сборка архивов: `./build/publish.ps1 -Version 0.2.0 -Repository owner/lumora-launcher`
-(Windows) или `build/publish.sh 0.2.0 owner/lumora-launcher` (Linux/macOS), результат — в `artifacts/`.
-Сборки для macOS пока без подписи Apple: при первом запуске macOS попросит подтвердить открытие.
+(Windows) или `build/publish.sh 0.2.0 owner/lumora-launcher` (Linux), результат — в `artifacts/`.
+Релизы до 0.2.3 не изменяются; новых архивов для macOS нет.

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "auth_repository": "kitneybean/lumora-auth",
-  "auth_revision": "4636c56875562b296164e590f4427d9888339241",
+  "auth_revision": "fcb1d3b0af7aa5ddd705dfad4fe68491bcb25853",
   "dotnet_sdk": "10.0.401"
 }
